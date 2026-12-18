@@ -484,8 +484,14 @@ export default function App() {
   );
 
   const handleSelectFilter = (menu: string, subCategory: string) => {
+    setQuery('');
     setSelectedMenu(menu);
     setSelectedSubCategory(subCategory);
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      // ignore
+    }
   };
 
   const lockSettingsNow = useCallback(
@@ -562,8 +568,27 @@ export default function App() {
   // menu/sub-category filters apply when browsing without a search query.
   const { filteredRows, isSimilarFallback } = useMemo(() => {
     if (!query.trim()) {
+      const companySingleMenu = new Map<string, string>();
+      const companyMenuSet = new Map<string, Set<string>>();
+      for (const r of rows) {
+        const comp = r.category.trim();
+        const m = r.menuGroup.trim();
+        if (comp && m) {
+          let s = companyMenuSet.get(comp);
+          if (!s) {
+            s = new Set<string>();
+            companyMenuSet.set(comp, s);
+          }
+          s.add(m);
+        }
+      }
+      for (const [comp, s] of companyMenuSet.entries()) {
+        if (s.size === 1) companySingleMenu.set(comp, Array.from(s)[0]);
+      }
+
       const scoped = rows.filter((r) => {
-        if (selectedMenu !== 'ALL' && r.menuGroup.trim() !== selectedMenu) return false;
+        const rowMenu = r.menuGroup.trim() || companySingleMenu.get(r.category.trim()) || '';
+        if (selectedMenu !== 'ALL' && rowMenu !== selectedMenu) return false;
         if (selectedSubCategory !== 'ALL' && r.category.trim() !== selectedSubCategory) return false;
         return true;
       });

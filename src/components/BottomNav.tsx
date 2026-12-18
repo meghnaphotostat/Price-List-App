@@ -29,14 +29,14 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     {
       id: 'pricelist',
       label: 'মূল্য তালিকা',
-      icon: <Tags className="w-5 h-5" />,
+      icon: <Tags className="w-4 h-4 shrink-0" />,
       active: !menuOpen && activeTab === 'pricelist',
       onClick: () => onChangeTab('pricelist'),
     },
     {
       id: 'estimate',
       label: 'দর হিসাব',
-      icon: <Calculator className="w-5 h-5" />,
+      icon: <Calculator className="w-4 h-4 shrink-0" />,
       badge: estimateCount,
       active: !menuOpen && activeTab === 'estimate',
       onClick: () => onChangeTab('estimate'),
@@ -44,7 +44,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     {
       id: 'menu',
       label: 'মেনু',
-      icon: <Menu className="w-5 h-5" />,
+      icon: <Menu className="w-4 h-4 shrink-0" />,
       active: menuOpen || activeTab === 'setup',
       onClick: onOpenMenu,
     },
@@ -53,33 +53,36 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   return (
     <nav
       aria-label="প্রধান নেভিগেশন"
-      className="no-print fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#1f1f1f]/95 backdrop-blur-md border-t border-slate-200 dark:border-zinc-800 shadow-lg"
+      className="no-print fixed bottom-0 inset-x-0 z-40 rounded-t-[20px] sm:rounded-t-3xl bg-gradient-to-t from-rose-700 via-rose-600 to-rose-600 dark:from-[#1b0c12] dark:via-[#251118] dark:to-[#2e151e] border-t border-x border-rose-300/35 dark:border-rose-900/50 shadow-[0_-6px_20px_-6px_rgba(190,18,60,0.32),inset_0_1px_0_rgba(255,255,255,0.22)] dark:shadow-[0_-8px_24px_-4px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.08)] transition-colors duration-300"
     >
-      <div className="max-w-3xl mx-auto grid grid-cols-3 h-16">
+      <div className="max-w-xl mx-auto h-11 sm:h-12 px-2.5 grid grid-cols-3 items-center gap-1.5">
         {items.map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={item.onClick}
             aria-current={item.active ? 'page' : undefined}
-            className={`relative flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 whitespace-nowrap ${
+            className={`relative h-8 sm:h-9 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all duration-200 active:scale-95 whitespace-nowrap ${
               item.active
-                ? 'text-rose-600 dark:text-rose-400 font-bold'
-                : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200 font-medium'
+                ? 'bg-white text-rose-700 dark:bg-rose-600 dark:text-white font-bold shadow-[0_2px_10px_rgba(136,19,55,0.28),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.2)]'
+                : 'text-rose-100/85 hover:text-white hover:bg-white/10 dark:text-rose-200/75 dark:hover:text-white dark:hover:bg-white/8 font-medium'
             }`}
           >
-            {item.active && (
-              <span className="animate-fade-up absolute top-0 w-9 h-0.5 rounded-full bg-rose-600 dark:bg-rose-400" />
+            {item.icon}
+            <span className="text-[11px] sm:text-xs leading-none tracking-tight">
+              {item.label}
+            </span>
+            {item.badge !== undefined && item.badge > 0 && (
+              <span
+                className={`min-w-[16px] h-4 px-1 rounded-full text-[9.5px] font-extrabold flex items-center justify-center tabular-nums shadow-2xs ${
+                  item.active
+                    ? 'bg-rose-600 text-white dark:bg-white dark:text-rose-700'
+                    : 'bg-amber-300 text-rose-950'
+                }`}
+              >
+                {convertToBnDigit(item.badge)}
+              </span>
             )}
-            <div className="relative">
-              {item.icon}
-              {item.badge !== undefined && item.badge > 0 && (
-                <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {convertToBnDigit(item.badge)}
-                </span>
-              )}
-            </div>
-            <span className="text-[11px] leading-none">{item.label}</span>
           </button>
         ))}
       </div>

@@ -2,15 +2,18 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   Copy,
-  MessageCircle,
+  Download,
+  Loader2,
   Minus,
   Plus,
   Printer,
   Share2,
   ShoppingBag,
   Trash2,
+  X,
 } from 'lucide-react';
 import { EstimateLine, PriceRow, SheetConfig } from '../types/pricelist';
+import { generateMemoPdfFile, PaperSize } from '../utils/memoPdf';
 import { convertToBnDigit, formatTaka } from '../utils/searchEngine';
 
 interface EstimateViewProps {
@@ -22,6 +25,28 @@ interface EstimateViewProps {
   onClearLines: () => void;
 }
 
+function triggerBlobDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+const PAPER_SIZE_OPTIONS: Array<{
+  id: PaperSize;
+  title: string;
+  desc: string;
+}> = [
+  { id: 'a4', title: 'A4', desc: 'স্ট্যান্ডার্ড ফুল পেজ' },
+  { id: 'a5', title: 'A5', desc: 'মাঝারি মেমো পেজ' },
+  { id: 'pos80', title: '80mm POS', desc: 'থার্মাল রশিদ' },
+];
+
 export const EstimateView: React.FC<EstimateViewProps> = ({
   lines,
   allRows,
@@ -31,6 +56,10 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
   onClearLines,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [paperSize, setPaperSize] = useState<PaperSize>('a4');
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState<'share' | 'download' | null>(null);
+  const [pdfStatus, setPdfStatus] = useState<string | null>(null);
 
   const netTotal = useMemo(
     () =>
@@ -60,16 +89,19 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
     []
   );
 
-  const buildMemoText = () => {
+  const flashStatus = (msg: string) => {
+    setPdfStatus(msg);
+    setTimeout(() => {
+      setPdfStatus((prev) => (prev === msg ? null : prev));
+    }, 2600);
+  };
+
+  // Pure, clean plain-text bill (zero icons, zero markdown symbols, zero clutter)
+  const buildPlainMemoText = () => {
     const headerLines = [
-      `*${config.shopName || 'সুজন গার্মেন্টস'}*`,
-      config.shopOwner ? config.shopOwner : '',
-      config.shopAddress ? config.shopAddress : '',
+      config.shopName?.trim() || 'সুজন গার্মেন্টস',
       `তারিখ: ${todayBn}`,
-      '━━━━━━━━━━━━━━',
-      '📋 *ক্যাশ মেমো ও দর হিসাব*',
-      '━━━━━━━━━━━━━━',
-    ].filter(Boolean);
+    ];
 
     const itemLines = lines.map((l, idx) => {
       const details = [l.quality ? l.quality : '', l.size ? `সাইজ ${l.size}` : '']
@@ -77,20 +109,16 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
         .join(', ');
       const unitLabel = l.unit === 'dozen' ? 'ডজন' : 'পিস';
       const lineTotal = Math.round(l.qty * l.unitPrice * 100) / 100;
-      return [
-        `${convertToBnDigit(idx + 1)}. *${l.itemName}*${details ? ` (${details})` : ''}`,
-        `   ${convertToBnDigit(l.qty)} ${unitLabel} × ${formatTaka(l.unitPrice)} = *${formatTaka(lineTotal)}*`,
-      ].join('\n');
+      const itemLabel = details ? `${l.itemName} (${details})` : l.itemName;
+      return `${convertToBnDigit(idx + 1)}. ${itemLabel} - ${convertToBnDigit(l.qty)} ${unitLabel} × ${formatTaka(l.unitPrice)} = ${formatTaka(lineTotal)}`;
     });
 
     const footerLines = [
-      '━━━━━━━━━━━━━━',
       `মোট আইটেম: ${convertToBnDigit(lines.length)} টি (${convertToBnDigit(Math.round(totalPieces))} পিস)`,
-      `*সর্বমোট বিল: ${formatTaka(netTotal)}*`,
-      '━━━━━━━━━━━━━━',
+      `সর্বমোট বিল: ${formatTaka(netTotal)}`,
     ];
 
-    return [...headerLines, ...itemLines, ...footerLines].join('\n');
+    return [...headerLines, '', ...itemLines, '', ...footerLines].join('\n');
   };
 
   const copyTextSafely = async (text: string): Promise<boolean> => {
@@ -100,7 +128,7 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
         return true;
       }
     } catch {
-      // fall through to textarea copy
+      // fallback
     }
     try {
       const ta = document.createElement('textarea');
@@ -118,97 +146,130 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
   };
 
   const handleCopy = async () => {
-    const ok = await copyTextSafely(buildMemoText());
+    const ok = await copyTextSafely(buildPlainMemoText());
     if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }
   };
 
-  const handleShare = async () => {
-    const text = buildMemoText();
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: `${config.shopName || 'সুজন গার্মেন্টস'} - ক্যাশ মেমো`,
-          text,
-        });
-        return;
-      } catch (err) {
-        // Ignore user cancel; fallback only if share actually failed
-        if (err instanceof Error && err.name === 'AbortError') return;
+  const handleSharePdf = async () => {
+    if (lines.length === 0 || pdfBusy) return;
+    setPdfBusy('share');
+    try {
+      const { file, blob, fileName } = await generateMemoPdfFile(lines, config, paperSize);
+      const nav = navigator as Navigator & {
+        canShare?: (data?: ShareData) => boolean;
+      };
+
+      if (nav.share && (!nav.canShare || nav.canShare({ files: [file] }))) {
+        try {
+          await nav.share({
+            files: [file],
+            title: `${config.shopName || 'সুজন গার্মেন্টস'} - ক্যাশ মেমো`,
+          });
+          flashStatus('PDF শেয়ার সম্পন্ন হয়েছে');
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') return;
+        }
       }
+
+      triggerBlobDownload(blob, fileName);
+      flashStatus('PDF ডাউনলোড হয়েছে — পছন্দের অ্যাপে পাঠান');
+    } catch {
+      flashStatus('PDF তৈরি করা যায়নি');
+    } finally {
+      setPdfBusy(null);
     }
-    await handleCopy();
   };
 
-  const whatsappHref = useMemo(() => {
-    if (lines.length === 0) return '#';
-    return `https://wa.me/?text=${encodeURIComponent(buildMemoText())}`;
-  }, [lines, config, todayBn, totalPieces, netTotal]);
+  const handleDownloadPdf = async () => {
+    if (lines.length === 0 || pdfBusy) return;
+    setPdfBusy('download');
+    try {
+      const { blob, fileName } = await generateMemoPdfFile(lines, config, paperSize);
+      triggerBlobDownload(blob, fileName);
+      setPdfModalOpen(false);
+      flashStatus(`${paperSize.toUpperCase()} PDF ডাউনলোড হয়েছে`);
+    } catch {
+      flashStatus('PDF ডাউনলোড করা যায়নি');
+    } finally {
+      setPdfBusy(null);
+    }
+  };
+
+  const handlePrintWithSize = () => {
+    const styleId = 'sujan-dynamic-page-size';
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+
+    const pageCss =
+      paperSize === 'a5'
+        ? '@page { size: A5 portrait; margin: 8mm; }'
+        : paperSize === 'pos80'
+        ? '@page { size: 80mm auto; margin: 3mm; }'
+        : '@page { size: A4 portrait; margin: 10mm; }';
+
+    styleEl.textContent = pageCss;
+    setPdfModalOpen(false);
+    setTimeout(() => {
+      window.print();
+    }, 80);
+  };
+
+  const ownerAddressLine = [config.shopOwner, config.shopAddress]
+    .map((v) => v?.trim())
+    .filter(Boolean)
+    .join(' · ');
 
   return (
-    <section className="animate-fade-up space-y-3">
+    <section className="animate-fade-up space-y-2.5">
       {lines.length === 0 ? (
-        <div className="bg-white dark:bg-[#242424] p-8 sm:p-10 rounded-2xl border border-slate-200 dark:border-zinc-800 text-center space-y-2.5 shadow-xs">
-          <ShoppingBag className="w-10 h-10 text-rose-300 dark:text-zinc-600 mx-auto" />
-          <h2 className="text-base font-bold text-slate-800 dark:text-zinc-100">
-            ক্যাশ মেমো ও দর হিসাব খালি আছে
+        <div className="bg-white dark:bg-[#242424] p-7 sm:p-9 rounded-2xl border border-slate-200 dark:border-zinc-800 text-center space-y-2 shadow-xs max-w-xl mx-auto">
+          <ShoppingBag className="w-9 h-9 text-rose-300 dark:text-zinc-600 mx-auto" />
+          <h2 className="text-sm sm:text-base font-bold text-slate-800 dark:text-zinc-100">
+            দর হিসাব ও ক্যাশ মেমো খালি আছে
           </h2>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400 max-w-sm mx-auto leading-relaxed">
-            মূল্য তালিকা থেকে যেকোনো প্রোডাক্টের সাইজের পাশে <strong>+</strong> বাটনে চাপ দিলে তা সরাসরি এই মেমোতে যোগ হয়ে যাবে।
+          <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-xs mx-auto leading-relaxed">
+            মূল্য তালিকা থেকে যেকোনো পণ্যের ডান পাশে <strong>+</strong> বাটনে চাপ দিলে তা এখানে যোগ হবে।
           </p>
         </div>
       ) : (
-        <div className="print-only-area bg-white dark:bg-[#222222] rounded-2xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 overflow-hidden max-w-3xl mx-auto">
-          {/* Top Memo Action Bar */}
-          <div className="no-print px-3.5 sm:px-5 py-2.5 bg-slate-50 dark:bg-zinc-900 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-slate-600 dark:text-zinc-300">
-              ক্যাশ মেমো ও দর হিসাব ({convertToBnDigit(lines.length)} টি আইটেম)
+        <div className="print-only-area bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 overflow-hidden max-w-2xl mx-auto">
+          {/* Compact Top Action & Summary Strip */}
+          <div className="no-print px-3 py-1.5 bg-slate-50 dark:bg-zinc-900 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-bold text-slate-600 dark:text-zinc-300 tabular-nums truncate">
+              {convertToBnDigit(lines.length)} টি আইটেম · {convertToBnDigit(Math.round(totalPieces))} পিস · {todayBn}
             </span>
             <button
               type="button"
               onClick={onClearLines}
-              className="inline-flex items-center gap-1 text-xs font-bold text-red-600 dark:text-red-400 hover:underline"
+              className="inline-flex items-center gap-1 font-bold text-red-600 dark:text-red-400 hover:underline shrink-0"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3 h-3" />
               সব মুছুন
             </button>
           </div>
 
-          {/* Authentic Shop Cash Memo Header */}
-          <div className="px-4 sm:px-6 pt-4 pb-3.5 bg-gradient-to-b from-rose-50/90 to-white dark:from-rose-950/30 dark:to-[#222222] border-b-2 border-rose-600 text-center space-y-1">
-            <h2 className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 tracking-tight">
+          {/* Compact Shop Memo Title */}
+          <div className="px-3 py-2 bg-gradient-to-b from-rose-50/80 to-white dark:from-rose-950/25 dark:to-[#222222] border-b border-rose-500/70 text-center">
+            <h2 className="text-base sm:text-lg font-extrabold text-rose-600 dark:text-rose-400 tracking-tight leading-tight">
               {config.shopName || 'সুজন গার্মেন্টস'}
             </h2>
-            {config.shopOwner && (
-              <p className="text-xs font-medium text-slate-600 dark:text-zinc-300">
-                {config.shopOwner}
+            {ownerAddressLine && (
+              <p className="text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+                {ownerAddressLine}
               </p>
             )}
-            {config.shopAddress && (
-              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                {config.shopAddress}
-              </p>
-            )}
-            <div className="pt-1.5 flex items-center justify-between text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-zinc-300 border-t border-rose-200/80 dark:border-zinc-800 mt-2">
-              <span>ক্যাশ মেমো / দর হিসাব</span>
-              <span className="tabular-nums">তারিখ: {todayBn}</span>
-            </div>
           </div>
 
-          {/* Memo Line Items Table */}
+          {/* Compact Scroll-Friendly Item List */}
           <div className="divide-y divide-slate-200 dark:divide-zinc-700/80">
-            {/* Column Headers */}
-            <div className="hidden sm:grid sm:grid-cols-[28px_1fr_auto_auto_84px_32px] gap-2 px-5 py-2 bg-slate-100 dark:bg-zinc-900 text-[11px] font-bold text-slate-600 dark:text-zinc-400 border-b border-slate-200 dark:border-zinc-800">
-              <span>নং</span>
-              <span>আইটেমের বিবরণ</span>
-              <span className="text-center w-24">ইউনিট</span>
-              <span className="text-center w-24">পরিমাণ</span>
-              <span className="text-right">মোট টাকা</span>
-              <span className="no-print" />
-            </div>
-
             {lines.map((line, idx) => {
               const rowRef = allRows.find((r) => r.id === line.rowId);
               const lineTotal = Math.round(line.qty * line.unitPrice * 100) / 100;
@@ -223,191 +284,250 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
               return (
                 <div
                   key={line.lineId}
-                  className="odd:bg-white even:bg-sky-50/75 dark:odd:bg-[#222222] dark:even:bg-[#2a2f37] px-3.5 sm:px-5 py-2.5 flex flex-col sm:grid sm:grid-cols-[28px_1fr_auto_auto_84px_32px] sm:items-center gap-2"
+                  className="odd:bg-white even:bg-sky-50/70 dark:odd:bg-[#222222] dark:even:bg-[#2a2f37] px-3 sm:px-4 py-1.5 sm:py-2 space-y-1"
                 >
-                  {/* Item Description */}
-                  <div className="hidden sm:block text-xs font-bold text-slate-500 dark:text-zinc-400 tabular-nums">
-                    {convertToBnDigit(idx + 1)}.
-                  </div>
-
-                  <div className="min-w-0 flex items-start justify-between gap-2 sm:block">
+                  {/* Line 1: Serial + Name + Delete */}
+                  <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-sm font-bold text-slate-900 dark:text-white leading-snug break-words">
-                        <span className="sm:hidden text-rose-600 dark:text-rose-400 mr-1 tabular-nums">
+                      <div className="text-[12.5px] sm:text-sm font-bold text-slate-900 dark:text-white leading-snug break-words">
+                        <span className="text-rose-600 dark:text-rose-400 mr-1 tabular-nums">
                           {convertToBnDigit(idx + 1)}.
                         </span>
                         {line.itemName}
                       </div>
-                      <div className="text-[11px] sm:text-xs text-slate-600 dark:text-zinc-300 mt-0.5 break-words">
+                      <div className="text-[10.5px] sm:text-[11px] text-slate-500 dark:text-zinc-400 leading-tight mt-0.5 break-words">
                         {subDetails}
                       </div>
                     </div>
 
-                    {/* Mobile Remove button top-right */}
                     <button
                       type="button"
                       onClick={() => onRemoveLine(line.lineId)}
                       title="বাদ দিন"
                       aria-label="আইটেম বাদ দিন"
-                      className="no-print sm:hidden w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 shrink-0"
+                      className="no-print w-6 h-6 rounded-md flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 shrink-0 transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  {/* Controls + Line Total */}
-                  <div className="flex items-center justify-between sm:contents gap-2 pt-1 sm:pt-0">
-                    {/* Dozen / Piece Switch */}
-                    <div className="no-print flex items-center rounded-lg border border-slate-300 dark:border-zinc-700 overflow-hidden text-[11px] font-bold shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!rowRef) return;
-                          onUpdateLine(line.lineId, {
-                            unit: 'dozen',
-                            unitPrice: rowRef.dozenPrice,
-                          });
-                        }}
-                        className={`px-2 py-1 transition-colors ${
-                          line.unit === 'dozen'
-                            ? 'bg-rose-600 text-white'
-                            : 'bg-white dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
-                        }`}
-                      >
-                        ডজন
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!rowRef) return;
-                          onUpdateLine(line.lineId, {
-                            unit: 'piece',
-                            unitPrice: rowRef.piecePrice,
-                          });
-                        }}
-                        className={`px-2 py-1 transition-colors ${
-                          line.unit === 'piece'
-                            ? 'bg-rose-600 text-white'
-                            : 'bg-white dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
-                        }`}
-                      >
-                        পিস
-                      </button>
-                    </div>
-
-                    {/* Qty Stepper */}
-                    <div className="no-print flex items-center gap-1 bg-white dark:bg-zinc-800 border border-slate-300 dark:border-zinc-700 rounded-lg p-0.5 tabular-nums shrink-0">
-                      <button
-                        type="button"
-                        aria-label="পরিমাণ কমান"
-                        onClick={() =>
-                          onUpdateLine(line.lineId, {
-                            qty: Math.max(0.5, line.qty - (line.unit === 'dozen' ? 0.5 : 1)),
-                          })
-                        }
-                        className="w-6.5 h-6.5 rounded flex items-center justify-center hover:bg-slate-100 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="w-8 text-center text-xs font-bold text-slate-900 dark:text-white">
-                        {convertToBnDigit(line.qty)}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="পরিমাণ বাড়ান"
-                        onClick={() =>
-                          onUpdateLine(line.lineId, {
-                            qty: line.qty + (line.unit === 'dozen' ? 0.5 : 1),
-                          })
-                        }
-                        className="w-6.5 h-6.5 rounded flex items-center justify-center hover:bg-slate-100 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    {/* Line Total */}
-                    <div className="text-right tabular-nums ml-auto sm:ml-0">
-                      <div className="text-sm font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
-                        {formatTaka(lineTotal)}
+                  {/* Line 2: Compact Unit + Qty Stepper + Total */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <div className="no-print flex items-center rounded-md border border-slate-300 dark:border-zinc-700 overflow-hidden text-[10.5px] font-bold shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!rowRef) return;
+                            onUpdateLine(line.lineId, {
+                              unit: 'dozen',
+                              unitPrice: rowRef.dozenPrice,
+                            });
+                          }}
+                          className={`px-1.5 py-0.5 transition-colors ${
+                            line.unit === 'dozen'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-white dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                          }`}
+                        >
+                          ডজন
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!rowRef) return;
+                            onUpdateLine(line.lineId, {
+                              unit: 'piece',
+                              unitPrice: rowRef.piecePrice,
+                            });
+                          }}
+                          className={`px-1.5 py-0.5 transition-colors ${
+                            line.unit === 'piece'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-white dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                          }`}
+                        >
+                          পিস
+                        </button>
                       </div>
-                      <div className="hidden print:block text-[10px] text-slate-500">
+
+                      <div className="no-print flex items-center gap-0.5 bg-white dark:bg-zinc-800 border border-slate-300 dark:border-zinc-700 rounded-md p-0.5 tabular-nums shrink-0">
+                        <button
+                          type="button"
+                          aria-label="পরিমাণ কমান"
+                          onClick={() =>
+                            onUpdateLine(line.lineId, {
+                              qty: Math.max(0.5, line.qty - (line.unit === 'dozen' ? 0.5 : 1)),
+                            })
+                          }
+                          className="w-5.5 h-5.5 rounded flex items-center justify-center hover:bg-slate-100 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <span className="w-7 text-center text-[11px] font-bold text-slate-900 dark:text-white">
+                          {convertToBnDigit(line.qty)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="পরিমাণ বাড়ান"
+                          onClick={() =>
+                            onUpdateLine(line.lineId, {
+                              qty: line.qty + (line.unit === 'dozen' ? 0.5 : 1),
+                            })
+                          }
+                          className="w-5.5 h-5.5 rounded flex items-center justify-center hover:bg-slate-100 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      <span className="hidden print:inline text-[10px] text-slate-600">
                         {convertToBnDigit(line.qty)} {line.unit === 'dozen' ? 'ডজন' : 'পিস'}
-                      </div>
+                      </span>
                     </div>
 
-                    {/* Desktop Remove Button */}
-                    <button
-                      type="button"
-                      onClick={() => onRemoveLine(line.lineId)}
-                      title="বাদ দিন"
-                      aria-label="আইটেম বাদ দিন"
-                      className="no-print hidden sm:inline-flex w-8 h-8 rounded-lg items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="text-[13px] sm:text-sm font-extrabold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
+                      {formatTaka(lineTotal)}
+                    </div>
                   </div>
                 </div>
               );
             })}
           </div>
 
-          {/* Memo Total Summary Footer */}
-          <div className="p-4 sm:px-6 bg-slate-50 dark:bg-zinc-900/90 border-t-2 border-slate-300 dark:border-zinc-700 space-y-2.5 tabular-nums">
-            <div className="flex items-center justify-between text-xs sm:text-sm text-slate-600 dark:text-zinc-300">
-              <span>মোট আইটেম ও পরিমাণ</span>
-              <span className="font-semibold">
-                {convertToBnDigit(lines.length)} টি ({convertToBnDigit(Math.round(totalPieces))} পিস)
-              </span>
+          {/* Compact Total & 3 Clean Actions */}
+          <div className="p-2.5 sm:px-4 sm:py-3 bg-slate-50 dark:bg-zinc-900/90 border-t border-slate-300 dark:border-zinc-700 space-y-2 tabular-nums">
+            <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-rose-600 text-white">
+              <span className="text-xs sm:text-sm font-bold">সর্বমোট বিল</span>
+              <span className="text-base sm:text-lg font-extrabold">{formatTaka(netTotal)}</span>
             </div>
 
-            <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-rose-600 text-white">
-              <span className="text-sm sm:text-base font-bold">সর্বমোট হিসাব</span>
-              <span className="text-lg sm:text-xl font-bold">{formatTaka(netTotal)}</span>
-            </div>
+            {pdfStatus && (
+              <div className="no-print text-center text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                {pdfStatus}
+              </div>
+            )}
 
-            {/* Copy, WhatsApp, Share (Imo/Messenger/SMS), Print */}
-            <div className="no-print pt-1.5 grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="no-print grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={handleSharePdf}
+                disabled={pdfBusy !== null}
+                className="inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap"
+              >
+                {pdfBusy === 'share' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+                PDF শেয়ার
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPdfModalOpen(true)}
+                disabled={pdfBusy !== null}
+                className="inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-slate-900 dark:bg-zinc-700 hover:opacity-90 disabled:opacity-60 text-white text-[11px] sm:text-xs font-bold transition-opacity whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                ডাউনলোড / প্রিন্ট
+              </button>
+
               <button
                 type="button"
                 onClick={handleCopy}
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-white dark:bg-zinc-800 border border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700 text-slate-800 dark:text-zinc-100 text-xs sm:text-sm font-bold transition-colors"
+                className="inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-white dark:bg-zinc-800 border border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700 text-slate-800 dark:text-zinc-100 text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap"
               >
                 {copied ? (
-                  <Check className="w-4 h-4 text-emerald-600" />
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
                 ) : (
-                  <Copy className="w-4 h-4" />
+                  <Copy className="w-3.5 h-3.5" />
                 )}
                 {copied ? 'কপি হয়েছে' : 'টেক্সট কপি'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
 
-              <a
-                href={whatsappHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold transition-colors"
-              >
-                <MessageCircle className="w-4 h-4" />
-                WhatsApp
-              </a>
-
+      {/* Paper Size Selection + PDF Download / Print Modal */}
+      {pdfModalOpen && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="পেপার সাইজ ও PDF অপশন"
+          onClick={() => setPdfModalOpen(false)}
+        >
+          <div
+            className="animate-modal-pop w-full max-w-sm bg-white dark:bg-[#222222] rounded-2xl border border-slate-200 dark:border-zinc-700 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-rose-600 text-white flex items-center justify-between">
+              <span className="text-sm font-bold">পেপার সাইজ ও প্রিন্ট / PDF</span>
               <button
                 type="button"
-                onClick={handleShare}
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold transition-colors"
+                onClick={() => setPdfModalOpen(false)}
+                aria-label="বন্ধ করুন"
+                className="w-7 h-7 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center"
               >
-                <Share2 className="w-4 h-4" />
-                Imo / শেয়ার
+                <X className="w-4 h-4" />
               </button>
+            </div>
 
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-900 dark:bg-zinc-700 hover:opacity-90 text-white text-xs sm:text-sm font-bold transition-opacity"
-              >
-                <Printer className="w-4 h-4" />
-                প্রিন্ট / PDF
-              </button>
+            <div className="p-4 space-y-4">
+              <div className="space-y-1.5">
+                <p className="text-xs font-bold text-slate-600 dark:text-zinc-300">
+                  পেপার সাইজ নির্বাচন করুন:
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  {PAPER_SIZE_OPTIONS.map((opt) => {
+                    const active = paperSize === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPaperSize(opt.id)}
+                        className={`p-2 rounded-xl border text-center transition-all ${
+                          active
+                            ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-600 text-rose-700 dark:text-rose-300 shadow-xs'
+                            : 'bg-slate-50 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="text-xs font-extrabold">{opt.title}</div>
+                        <div className="text-[10px] opacity-80 mt-0.5 leading-tight">
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleDownloadPdf}
+                  disabled={pdfBusy !== null}
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold transition-colors"
+                >
+                  {pdfBusy === 'download' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  PDF ডাউনলোড
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handlePrintWithSize}
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-900 dark:bg-zinc-700 hover:opacity-90 text-white text-xs font-bold transition-opacity"
+                >
+                  <Printer className="w-4 h-4" />
+                  প্রিন্ট করুন
+                </button>
+              </div>
             </div>
           </div>
         </div>
