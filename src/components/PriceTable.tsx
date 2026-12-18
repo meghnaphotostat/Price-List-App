@@ -120,8 +120,8 @@ const ProductThumbnail: React.FC<ProductThumbnailProps> = ({
 
   if (failed) {
     return (
-      <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 flex items-center justify-center text-slate-400 dark:text-zinc-500">
-        <ImageOff className="w-4 h-4" />
+      <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 flex items-center justify-center text-slate-400 dark:text-zinc-500">
+        <ImageOff className="w-3.5 h-3.5" />
       </div>
     );
   }
@@ -142,7 +142,7 @@ const ProductThumbnail: React.FC<ProductThumbnailProps> = ({
         e.preventDefault();
         e.stopPropagation();
       }}
-      className="no-callout relative w-12 h-12 sm:w-14 sm:h-14 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 overflow-hidden touch-pan-y cursor-pointer shadow-2xs shrink-0"
+      className="no-callout relative w-10 h-10 sm:w-12 sm:h-12 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 overflow-hidden touch-pan-y cursor-pointer shadow-2xs shrink-0"
     >
       <img
         src={activeUrl}
@@ -153,7 +153,7 @@ const ProductThumbnail: React.FC<ProductThumbnailProps> = ({
         onError={handleError}
         className="w-full h-full object-cover pointer-events-none select-none"
       />
-      <span className="absolute bottom-0.5 right-0.5 w-4 h-4 rounded bg-black/55 text-white flex items-center justify-center pointer-events-none">
+      <span className="absolute bottom-0.5 right-0.5 w-3.5 h-3.5 rounded bg-black/55 text-white flex items-center justify-center pointer-events-none">
         <ZoomIn className="w-2.5 h-2.5" />
       </span>
     </div>
@@ -340,7 +340,7 @@ export const PriceTable: React.FC<PriceTableProps> = ({
 
   return (
     <>
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 items-start">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-3.5 items-start">
         {companyTables.map((company) => {
           const sizeCellFirst = !company.hasImage && !company.hasQuality;
           const section = company.sections[0];
@@ -354,40 +354,40 @@ export const PriceTable: React.FC<PriceTableProps> = ({
               className="animate-fade-up bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 overflow-hidden"
             >
               {/* Structured Table Head: Company (item_name) + Category (main) + Menu */}
-              <div className="px-3.5 py-2.5 bg-gradient-to-r from-rose-600 to-rose-500 dark:from-rose-700 dark:to-rose-600 text-white border-b border-rose-700/40 dark:border-rose-800 space-y-1">
+              <div className="px-3 py-2 sm:px-3.5 sm:py-2.5 bg-gradient-to-r from-rose-600 to-rose-500 dark:from-rose-700 dark:to-rose-600 text-white border-b border-rose-700/40 dark:border-rose-800 space-y-0.5 sm:space-y-1">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                    <h2 className="text-[15px] sm:text-base font-extrabold text-white leading-snug break-words tracking-tight">
+                  <div className="min-w-0 flex flex-wrap items-baseline gap-x-1.5 sm:gap-x-2 gap-y-0.5">
+                    <h2 className="text-[14px] sm:text-base font-extrabold text-white leading-snug break-words tracking-tight">
                       {company.productName}
                     </h2>
                     {categoryName && (
-                      <span className="text-xs sm:text-[13px] font-bold text-amber-100 break-words">
+                      <span className="text-[11.5px] sm:text-[13px] font-bold text-amber-100 break-words">
                         · {categoryName}
                       </span>
                     )}
                   </div>
 
                   {company.menuGroup && (
-                    <span className="shrink-0 pt-0.5 text-[11px] font-semibold text-rose-100 whitespace-nowrap">
+                    <span className="shrink-0 pt-0.5 text-[10.5px] sm:text-[11px] font-semibold text-rose-100 whitespace-nowrap">
                       {company.menuGroup}
                     </span>
                   )}
                 </div>
 
                 {fabricNote && (
-                  <div className="pt-1 border-t border-white/15 text-[11px] font-medium text-rose-100/95 break-words">
+                  <div className="pt-1 border-t border-white/15 text-[10.5px] sm:text-[11px] font-medium text-rose-100/95 break-words">
                     {fabricNote}
                   </div>
                 )}
               </div>
 
-              {/* Compact Table Body (text & compact-photo support) */}
+              {/* Compact Mobile-First Table Body */}
               <div className="w-full">
-                <table className="w-full table-auto text-[12px] sm:text-[13px] border-collapse">
+                <table className="w-full table-auto text-[11.5px] sm:text-[13px] border-collapse">
                   <thead>
-                    <tr className="bg-slate-100 dark:bg-zinc-900 border-b border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 text-[11px] sm:text-xs font-bold">
+                    <tr className="bg-slate-100 dark:bg-zinc-900 border-b border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 text-[10.5px] sm:text-xs font-bold">
                       {company.hasImage && (
-                        <th className="py-1.5 pl-3 pr-1.5 text-left w-[1%] whitespace-nowrap">
+                        <th className="py-1.5 pl-3 pr-2 text-left w-[1%] whitespace-nowrap">
                           ছবি
                         </th>
                       )}
@@ -404,20 +404,36 @@ export const PriceTable: React.FC<PriceTableProps> = ({
                         <th
                           className={`py-1.5 ${
                             sizeCellFirst
-                              ? 'pl-3 pr-1.5 text-left'
-                              : 'px-1.5 text-center'
+                              ? 'w-[32%] pl-3 pr-1 text-left whitespace-nowrap'
+                              : 'px-1.5 text-center whitespace-nowrap'
                           }`}
                         >
                           সাইজ
                         </th>
                       )}
-                      <th className="py-1.5 px-2 text-right whitespace-nowrap">
+                      <th
+                        className={`py-1.5 px-1.5 text-center whitespace-nowrap ${
+                          !company.hasQuality
+                            ? company.hasSize
+                              ? 'w-[34%]'
+                              : 'w-1/2'
+                            : ''
+                        }`}
+                      >
                         ডজন দাম
                       </th>
-                      <th className="py-1.5 px-2 text-right whitespace-nowrap">
+                      <th
+                        className={`py-1.5 pl-1.5 pr-2 text-center whitespace-nowrap ${
+                          !company.hasQuality
+                            ? company.hasSize
+                              ? 'w-[34%]'
+                              : 'w-1/2'
+                            : ''
+                        }`}
+                      >
                         পিস দাম
                       </th>
-                      <th className="py-1.5 pl-1.5 pr-2.5 text-right w-[1%] whitespace-nowrap">
+                      <th className="py-1.5 pl-4 sm:pl-6 pr-2.5 sm:pr-3 text-right w-[1%] whitespace-nowrap text-[10px] sm:text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
                         হিসাব
                       </th>
                     </tr>
@@ -442,7 +458,7 @@ export const PriceTable: React.FC<PriceTableProps> = ({
                           }`}
                         >
                           {company.hasImage && (
-                            <td className="py-1.5 pl-3 pr-1.5 align-middle w-[1%] whitespace-nowrap">
+                            <td className="py-1.5 pl-3 pr-2 align-middle w-[1%] whitespace-nowrap">
                               {rowImg ? (
                                 <ProductThumbnail
                                   src={rowImg}
@@ -472,41 +488,57 @@ export const PriceTable: React.FC<PriceTableProps> = ({
 
                           {company.hasSize && (
                             <td
-                              className={`py-1.5 align-middle font-bold text-slate-900 dark:text-white break-words ${
+                              className={`py-1.5 align-middle font-bold text-slate-900 dark:text-white whitespace-nowrap ${
                                 sizeCellFirst
-                                  ? 'pl-3 pr-1.5 text-left'
+                                  ? 'w-[32%] pl-3 pr-1 text-left'
                                   : 'px-1.5 text-center'
                               }`}
                             >
                               <span>{row.size}</span>
                               {row.stockStatus === 'low' && (
-                                <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 ml-1">
+                                <span className="text-[9.5px] font-medium text-amber-600 dark:text-amber-400 ml-1">
                                   · কম
                                 </span>
                               )}
                               {row.stockStatus === 'out' && (
-                                <span className="text-[10px] font-medium text-red-600 dark:text-red-400 ml-1">
+                                <span className="text-[9.5px] font-medium text-red-600 dark:text-red-400 ml-1">
                                   · শেষ
                                 </span>
                               )}
                             </td>
                           )}
 
-                          <td className="py-1.5 px-2 align-middle text-right font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                          <td
+                            className={`py-1.5 px-1.5 align-middle text-center font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap ${
+                              !company.hasQuality
+                                ? company.hasSize
+                                  ? 'w-[34%]'
+                                  : 'w-1/2'
+                                : ''
+                            }`}
+                          >
                             {row.dozenPrice > 0 ? formatTaka(row.dozenPrice) : ''}
                           </td>
 
-                          <td className="py-1.5 px-2 align-middle text-right font-semibold text-slate-800 dark:text-zinc-100 whitespace-nowrap">
+                          <td
+                            className={`py-1.5 pl-1.5 pr-2 align-middle text-center font-semibold text-slate-800 dark:text-zinc-100 whitespace-nowrap ${
+                              !company.hasQuality
+                                ? company.hasSize
+                                  ? 'w-[34%]'
+                                  : 'w-1/2'
+                                : ''
+                            }`}
+                          >
                             {row.piecePrice > 0 ? formatTaka(row.piecePrice) : ''}
                           </td>
 
-                          <td className="py-1 pl-1.5 pr-2.5 align-middle text-right w-[1%] whitespace-nowrap">
+                          <td className="py-1 pl-4 sm:pl-6 pr-2.5 sm:pr-3 align-middle text-right w-[1%] whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => onAddToEstimate(row, 'dozen')}
                               title="দর হিসাবে যোগ করুন"
                               aria-label={`${previewTitle} হিসাবে যোগ করুন`}
-                              className="inline-flex items-center justify-center w-7 h-7 sm:w-7.5 sm:h-7.5 rounded-lg bg-white dark:bg-zinc-800 border border-rose-300 dark:border-zinc-600 hover:bg-rose-600 hover:border-rose-600 hover:text-white text-rose-600 dark:text-rose-400 active:scale-95 transition-all shadow-2xs"
+                              className="inline-flex items-center justify-center w-6 h-6 rounded-full text-slate-400 dark:text-zinc-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 dark:hover:text-rose-400 active:scale-90 transition-all"
                             >
                               <Plus className="w-3.5 h-3.5" />
                             </button>
