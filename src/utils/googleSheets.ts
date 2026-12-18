@@ -280,9 +280,9 @@ export function matrixToPriceRows(matrixInput: unknown[], lastUpdatedOverride = 
 
     const menuGroup = get(colMap.menuCol);
     const category = get(colMap.outerGroupCol) || 'সাধারণ আইটেম';
-    const itemName = get(colMap.innerItemCol) || category;
+    const itemName = get(colMap.innerItemCol);
     const quality = get(colMap.quality);
-    const size = convertToEnDigit(get(colMap.size)) || 'ফ্রি সাইজ';
+    const size = convertToEnDigit(get(colMap.size));
 
     if (!category && !itemName) return;
 

@@ -67,3 +67,8 @@ export interface SheetConfig {
 export type PriceUnitDisplay = 'both' | 'dozen' | 'piece';
 export type SortOption = 'default' | 'name_asc' | 'price_asc' | 'price_desc';
 export type ActiveTab = 'pricelist' | 'estimate' | 'setup';
+
+export interface SearchHistoryEntry {
+  count: number;
+  lastAt: number;
+}

@@ -16,12 +16,12 @@ import {
   ActiveTab,
   EstimateLine,
   PriceRow,
+  SearchHistoryEntry,
   SheetConfig,
 } from './types/pricelist';
 import { fetchFromGoogleSheet, mutateAppsScriptRow } from './utils/googleSheets';
 import {
   compareQualities,
-  compareSizes,
   convertToBnDigit,
   getProductGroupKey,
   normalizeSearch,
@@ -145,12 +145,26 @@ function loadSavedEstimate(): EstimateLine[] {
   }
 }
 
-function loadSavedPopular(): Record<string, number> {
+function loadSavedPopular(): Record<string, SearchHistoryEntry> {
   try {
     const raw = localStorage.getItem(POPULAR_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const normalized: Record<string, SearchHistoryEntry> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        normalized[k] = { count: v, lastAt: 0 };
+      } else if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const entry = v as Partial<SearchHistoryEntry>;
+        const count = typeof entry.count === 'number' && entry.count > 0 ? entry.count : 0;
+        const lastAt = typeof entry.lastAt === 'number' && entry.lastAt > 0 ? entry.lastAt : 0;
+        if (count > 0 || lastAt > 0) {
+          normalized[k] = { count, lastAt };
+        }
+      }
+    }
+    return normalized;
   } catch {
     return {};
   }
@@ -160,7 +174,7 @@ export default function App() {
   const [config, setConfig] = useState<SheetConfig>(loadSavedConfig);
   const [rows, setRows] = useState<PriceRow[]>(loadSavedRows);
   const [estimateLines, setEstimateLines] = useState<EstimateLine[]>(loadSavedEstimate);
-  const [popularCounts, setPopularCounts] = useState<Record<string, number>>(loadSavedPopular);
+  const [popularCounts, setPopularCounts] = useState<Record<string, SearchHistoryEntry>>(loadSavedPopular);
   const lastRecordedQueryRef = useRef<string>('');
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -556,24 +570,18 @@ export default function App() {
       return { filteredRows: scoped, isSimilarFallback: false };
     }
 
-    const scored: Array<{ row: PriceRow; score: number }> = [];
-    for (const row of rows) {
+    const scored: Array<{ row: PriceRow; score: number; sheetIdx: number }> = [];
+    rows.forEach((row, sheetIdx) => {
       const s = scoreRowMatch(row, query);
       if (s > 0) {
-        scored.push({ row, score: s });
+        scored.push({ row, score: s, sheetIdx });
       }
-    }
+    });
 
     if (scored.length > 0) {
       scored.sort((a, b) => {
         if (Math.abs(b.score - a.score) > 0.04) return b.score - a.score;
-        const catCmp = a.row.category.localeCompare(b.row.category, 'bn');
-        if (catCmp !== 0) return catCmp;
-        const nameCmp = a.row.itemName.localeCompare(b.row.itemName, 'bn');
-        if (nameCmp !== 0) return nameCmp;
-        const qualCmp = compareQualities(a.row.quality, b.row.quality);
-        if (qualCmp !== 0) return qualCmp;
-        return compareSizes(a.row.size, b.row.size);
+        return a.sheetIdx - b.sheetIdx;
       });
       return { filteredRows: scored.map((item) => item.row), isSimilarFallback: false };
     }
@@ -596,10 +604,15 @@ export default function App() {
   const recordSearchPopularity = useCallback((matchedRows: PriceRow[], weight = 1) => {
     const keys = Array.from(new Set(matchedRows.map((r) => getProductGroupKey(r)))).slice(0, 6);
     if (keys.length === 0) return;
+    const now = Date.now();
     setPopularCounts((prev) => {
       const next = { ...prev };
       for (const k of keys) {
-        next[k] = (next[k] || 0) + weight;
+        const cur = next[k];
+        next[k] = {
+          count: (cur?.count || 0) + weight,
+          lastAt: now,
+        };
       }
       return next;
     });
@@ -641,7 +654,7 @@ export default function App() {
           lineId: `${row.id}-${unit}-${Date.now()}`,
           rowId: row.id,
           category: row.category,
-          itemName: `${row.category} · ${row.itemName}`,
+          itemName: row.itemName ? `${row.category} · ${row.itemName}` : row.category,
           quality: row.quality,
           size: row.size,
           unit,
@@ -650,7 +663,10 @@ export default function App() {
         },
       ];
     });
-    showToast(`${row.category} ${row.itemName} (সাইজ ${row.size}) দর হিসাবে যোগ হয়েছে`);
+    const toastDesc = [row.category, row.itemName, row.size ? `সাইজ ${row.size}` : '']
+      .filter(Boolean)
+      .join(' ');
+    showToast(`${toastDesc} দর হিসাবে যোগ হয়েছে`);
   };
 
   const handleSaveEntry = async (row: PriceRow, isEdit: boolean) => {
@@ -847,6 +863,7 @@ export default function App() {
             ) : (
               <PriceTable
                 rows={filteredRows}
+                allRows={rows}
                 popularCounts={popularCounts}
                 onAddToEstimate={(row, unit) => handleAddToEstimate(row, unit, 1)}
               />

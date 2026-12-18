@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
-import { ImageOff, Plus, X, ZoomIn } from 'lucide-react';
-import { PriceRow } from '../types/pricelist';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ImageOff, Plus, ZoomIn } from 'lucide-react';
+import { PriceRow, SearchHistoryEntry } from '../types/pricelist';
 import { getImageFallbackUrls } from '../utils/googleSheets';
 import {
   compareQualities,
@@ -11,35 +11,74 @@ import {
 
 interface PriceTableProps {
   rows: PriceRow[];
-  popularCounts?: Record<string, number>;
+  allRows?: PriceRow[];
+  popularCounts?: Record<string, SearchHistoryEntry>;
   onAddToEstimate: (row: PriceRow, unit: 'dozen' | 'piece') => void;
 }
 
-interface ProductSubTable {
+interface CompanyCategorySection {
   key: string;
-  popularityKey: string;
-  popularity: number;
-  menuGroup: string;
-  productName: string;
   subCategory: string;
   fabricNote: string;
-  imageUrl: string;
-  hasQuality: boolean;
+  earliestIdx: number;
   rows: PriceRow[];
 }
 
-interface ProductImageProps {
-  src: string;
-  alt: string;
-  onZoom: (resolvedUrl: string) => void;
+interface CompanyUnifiedTable {
+  key: string;
+  searchScore: number;
+  searchCount: number;
+  lastSearchedAt: number;
+  earliestIdx: number;
+  menuGroup: string;
+  productName: string;
+  hasImage: boolean;
+  hasQuality: boolean;
+  hasSize: boolean;
+  sections: CompanyCategorySection[];
 }
 
-const ProductImage: React.FC<ProductImageProps> = ({ src, alt, onZoom }) => {
+interface PreviewState {
+  url: string;
+  title: string;
+  subtitle?: string;
+}
+
+interface ProductThumbnailProps {
+  src: string;
+  alt: string;
+  onHoldStart: (resolvedUrl: string) => void;
+  onHoldEnd: () => void;
+}
+
+const ProductThumbnail: React.FC<ProductThumbnailProps> = ({
+  src,
+  alt,
+  onHoldStart,
+  onHoldEnd,
+}) => {
   const candidates = useMemo(() => [src, ...getImageFallbackUrls(src)], [src]);
   const [attemptIdx, setAttemptIdx] = useState(0);
   const [failed, setFailed] = useState(false);
 
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const startPointRef = useRef<{ x: number; y: number } | null>(null);
+  const holdFiredRef = useRef(false);
+
   const activeUrl = candidates[attemptIdx] || src;
+
+  useEffect(() => {
+    return () => {
+      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    };
+  }, []);
+
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
 
   const handleError = () => {
     if (attemptIdx + 1 < candidates.length) {
@@ -49,371 +88,473 @@ const ProductImage: React.FC<ProductImageProps> = ({ src, alt, onZoom }) => {
     }
   };
 
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    clearHoldTimer();
+    holdFiredRef.current = false;
+    startPointRef.current = { x: e.clientX, y: e.clientY };
+
+    holdTimerRef.current = setTimeout(() => {
+      holdFiredRef.current = true;
+      onHoldStart(activeUrl);
+    }, 180);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!holdTimerRef.current || !startPointRef.current) return;
+    const dx = e.clientX - startPointRef.current.x;
+    const dy = e.clientY - startPointRef.current.y;
+    if (Math.hypot(dx, dy) > 8) {
+      clearHoldTimer();
+    }
+  };
+
+  const handlePointerEnd = () => {
+    clearHoldTimer();
+    startPointRef.current = null;
+    if (holdFiredRef.current) {
+      holdFiredRef.current = false;
+      onHoldEnd();
+    }
+  };
+
   if (failed) {
     return (
-      <div className="w-full aspect-[4/3] bg-slate-100 dark:bg-zinc-900 flex flex-col items-center justify-center gap-1.5 text-slate-400 dark:text-zinc-500 p-4 text-center">
-        <ImageOff className="w-7 h-7" />
-        <span className="text-[11px] font-medium">
-          ছবি লোড হয়নি (ড্রাইভ শেয়ারিং &quot;Anyone with the link&quot; চেক করুন)
-        </span>
+      <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 flex items-center justify-center text-slate-400 dark:text-zinc-500">
+        <ImageOff className="w-4 h-4" />
       </div>
     );
   }
 
   return (
-    <button
-      type="button"
-      onClick={() => onZoom(activeUrl)}
-      aria-label={`${alt} বড় করে দেখুন`}
-      className="relative w-full aspect-[4/3] bg-slate-100 dark:bg-zinc-900 overflow-hidden block group cursor-zoom-in"
+    <div
+      role="img"
+      aria-label={`${alt} — চাপ দিয়ে ধরে রাখলে বড় দেখাবে`}
+      title="চাপ দিয়ে ধরে রাখলে বড় দেখাবে"
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      onPointerLeave={() => {
+        if (!holdFiredRef.current) clearHoldTimer();
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      className="no-callout relative w-12 h-12 sm:w-14 sm:h-14 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 overflow-hidden touch-pan-y cursor-pointer shadow-2xs shrink-0"
     >
       <img
         src={activeUrl}
         alt={alt}
         loading="lazy"
+        draggable={false}
         referrerPolicy="no-referrer"
         onError={handleError}
-        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+        className="w-full h-full object-cover pointer-events-none select-none"
       />
-      <span className="absolute bottom-2 right-2 w-7 h-7 rounded-lg bg-black/55 text-white flex items-center justify-center opacity-85 group-hover:opacity-100 transition-opacity">
-        <ZoomIn className="w-3.5 h-3.5" />
+      <span className="absolute bottom-0.5 right-0.5 w-4 h-4 rounded bg-black/55 text-white flex items-center justify-center pointer-events-none">
+        <ZoomIn className="w-2.5 h-2.5" />
       </span>
-    </button>
+    </div>
   );
 };
 
 export const PriceTable: React.FC<PriceTableProps> = ({
   rows,
+  allRows,
   popularCounts = {},
   onAddToEstimate,
 }) => {
-  const [zoomedImage, setZoomedImage] = useState<{ url: string; title: string } | null>(
-    null
-  );
+  const [holdPreview, setHoldPreview] = useState<PreviewState | null>(null);
 
-  // Build product buckets; split into separate photo cards if a group has multiple distinct images
-  // Most-searched groups float to the very top of the dashboard automatically
-  const { photoTables, plainTables } = useMemo(() => {
-    const baseGroups = new Map<string, PriceRow[]>();
+  // Release finger or mouse anywhere -> immediately minimize hold preview
+  useEffect(() => {
+    if (!holdPreview) return;
+    const minimize = () => setHoldPreview(null);
+    window.addEventListener('pointerup', minimize);
+    window.addEventListener('pointercancel', minimize);
+    window.addEventListener('touchend', minimize);
+    window.addEventListener('touchcancel', minimize);
+    window.addEventListener('blur', minimize);
+    return () => {
+      window.removeEventListener('pointerup', minimize);
+      window.removeEventListener('pointercancel', minimize);
+      window.removeEventListener('touchend', minimize);
+      window.removeEventListener('touchcancel', minimize);
+      window.removeEventListener('blur', minimize);
+    };
+  }, [holdPreview]);
 
-    for (const row of rows) {
-      const productName = row.category.trim() || 'সাধারণ আইটেম';
-      const subCategory = row.itemName.trim();
-      const baseKey = `${row.menuGroup.trim()}::${productName}::${subCategory}`;
-      const list = baseGroups.get(baseKey);
-      if (list) {
-        list.push(row);
-      } else {
-        baseGroups.set(baseKey, [row]);
+  // Unified Company Tables: group ALL rows of the same company together cleanly
+  // in Google Sheet serial order, showing only non-empty columns and compact thumbnails.
+  const companyTables = useMemo<CompanyUnifiedTable[]>(() => {
+    const sourceOrderRows = allRows && allRows.length > 0 ? allRows : rows;
+    const sheetIdxMap = new Map<string, number>();
+    const companyMenusMap = new Map<string, Set<string>>();
+
+    sourceOrderRows.forEach((r, idx) => {
+      sheetIdxMap.set(r.id, idx);
+      const companyName = r.category.trim() || 'সাধারণ আইটেম';
+      const menu = r.menuGroup.trim();
+      if (menu) {
+        let set = companyMenusMap.get(companyName);
+        if (!set) {
+          set = new Set<string>();
+          companyMenusMap.set(companyName, set);
+        }
+        set.add(menu);
       }
-    }
+    });
 
-    const allBuckets: Array<ProductSubTable & { originalIdx: number }> = [];
-    let bucketIdx = 0;
+    const getIdx = (row: PriceRow, fallbackIdx: number) =>
+      sheetIdxMap.get(row.id) ?? fallbackIdx;
 
-    for (const [baseKey, groupRows] of baseGroups.entries()) {
-      const distinctImages = Array.from(
-        new Set(groupRows.map((r) => (r.imageUrl || '').trim()).filter(Boolean))
-      );
+    const resolveMenu = (row: PriceRow) => {
+      const m = row.menuGroup.trim();
+      if (m) return m;
+      const companyName = row.category.trim() || 'সাধারণ আইটেম';
+      const known = companyMenusMap.get(companyName);
+      if (known && known.size === 1) {
+        return Array.from(known)[0];
+      }
+      return '';
+    };
 
-      if (distinctImages.length <= 1) {
-        const sharedImg = distinctImages[0] || '';
-        const first = groupRows[0];
-        const productName = first.category.trim() || 'সাধারণ আইটেম';
-        const subCategory = first.itemName.trim();
-        const fabricNote =
-          groupRows.map((r) => r.fabricNote.trim()).find(Boolean) || '';
-        const hasQuality = groupRows.some((r) => Boolean(r.quality.trim()));
-        const popKey = getProductGroupKey(first);
-        const popularity = popularCounts[popKey] || 0;
+    const bucketMap = new Map<
+      string,
+      {
+        menuGroup: string;
+        productName: string;
+        subCategory: string;
+        earliestIdx: number;
+        searchCount: number;
+        lastSearchedAt: number;
+        allRows: Array<{ row: PriceRow; idx: number }>;
+      }
+    >();
 
-        allBuckets.push({
-          key: baseKey,
-          popularityKey: popKey,
-          popularity,
-          originalIdx: bucketIdx++,
-          menuGroup: first.menuGroup.trim(),
+    rows.forEach((row, i) => {
+      const idx = getIdx(row, i);
+      const menuGroup = resolveMenu(row);
+      const productName = row.category.trim() || 'সাধারণ আইটেম';
+      const rawSub = row.itemName.trim();
+      const subCategory = rawSub && rawSub !== productName ? rawSub : '';
+      const bucketKey = `${menuGroup}::${productName}::${subCategory}`;
+      const popKey = getProductGroupKey(row);
+      const hist = popularCounts[popKey];
+      const rowCount = hist?.count || 0;
+      const rowLastAt = hist?.lastAt || 0;
+
+      const existing = bucketMap.get(bucketKey);
+      if (existing) {
+        existing.allRows.push({ row, idx });
+        if (idx < existing.earliestIdx) existing.earliestIdx = idx;
+        if (rowCount > existing.searchCount) existing.searchCount = rowCount;
+        if (rowLastAt > existing.lastSearchedAt) existing.lastSearchedAt = rowLastAt;
+      } else {
+        bucketMap.set(bucketKey, {
+          menuGroup,
           productName,
           subCategory,
-          fabricNote,
-          imageUrl: sharedImg,
-          hasQuality,
-          rows: [...groupRows].sort((a, b) => {
-            const qCmp = compareQualities(a.quality, b.quality);
-            if (qCmp !== 0) return qCmp;
-            return compareSizes(a.size, b.size);
-          }),
+          earliestIdx: idx,
+          searchCount: rowCount,
+          lastSearchedAt: rowLastAt,
+          allRows: [{ row, idx }],
         });
-      } else {
-        const subMap = new Map<string, PriceRow[]>();
-        for (const row of groupRows) {
-          const img = (row.imageUrl || '').trim();
-          const subKey = `${baseKey}::${img}`;
-          const list = subMap.get(subKey);
-          if (list) list.push(row);
-          else subMap.set(subKey, [row]);
-        }
-
-        for (const [subKey, subRows] of subMap.entries()) {
-          const first = subRows[0];
-          const productName = first.category.trim() || 'সাধারণ আইটেম';
-          const subCategory = first.itemName.trim();
-          const fabricNote =
-            subRows.map((r) => r.fabricNote.trim()).find(Boolean) || '';
-          const hasQuality = subRows.some((r) => Boolean(r.quality.trim()));
-          const popKey = getProductGroupKey(first);
-          const popularity = popularCounts[popKey] || 0;
-
-          allBuckets.push({
-            key: subKey,
-            popularityKey: popKey,
-            popularity,
-            originalIdx: bucketIdx++,
-            menuGroup: first.menuGroup.trim(),
-            productName,
-            subCategory,
-            fabricNote,
-            imageUrl: (first.imageUrl || '').trim(),
-            hasQuality,
-            rows: [...subRows].sort((a, b) => {
-              const qCmp = compareQualities(a.quality, b.quality);
-              if (qCmp !== 0) return qCmp;
-              return compareSizes(a.size, b.size);
-            }),
-          });
-        }
       }
-    }
+    });
 
-    const byPopularity = (
-      a: ProductSubTable & { originalIdx: number },
-      b: ProductSubTable & { originalIdx: number }
-    ) => {
-      if (b.popularity !== a.popularity) return b.popularity - a.popularity;
-      return a.originalIdx - b.originalIdx;
+    const nowMs = Date.now();
+    const computeSearchScore = (count: number, lastAt: number) => {
+      if (count <= 0 && lastAt <= 0) return 0;
+      const ageHours = lastAt > 0 ? Math.max(0, (nowMs - lastAt) / 3_600_000) : 720;
+      const recencyBoost = lastAt > 0 ? 3 / (1 + ageHours / 12) : 0;
+      return count + recencyBoost;
     };
 
-    return {
-      photoTables: allBuckets.filter((t) => Boolean(t.imageUrl)).sort(byPopularity),
-      plainTables: allBuckets.filter((t) => !t.imageUrl).sort(byPopularity),
-    };
-  }, [rows, popularCounts]);
+    const list: CompanyUnifiedTable[] = Array.from(bucketMap.entries()).map(
+      ([bucketKey, bucket]) => {
+        const hasImage = bucket.allRows.some(({ row }) =>
+          Boolean((row.imageUrl || '').trim())
+        );
+        const hasQuality = bucket.allRows.some(({ row }) =>
+          Boolean(row.quality.trim())
+        );
+        const hasSize = bucket.allRows.some(({ row }) =>
+          Boolean(row.size.trim())
+        );
 
-  const renderPriceRowsTable = (table: ProductSubTable) => (
-    <div className="w-full">
-      <table className="w-full table-auto text-[12px] sm:text-[13px] border-collapse">
-        <thead>
-          <tr className="bg-slate-100 dark:bg-zinc-900 border-b border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 text-[11px] sm:text-xs font-bold">
-            {table.hasQuality && (
-              <th className="py-1.5 pl-3 pr-1.5 text-left">কোয়ালিটি</th>
-            )}
-            <th
-              className={`py-1.5 ${
-                table.hasQuality ? 'px-1.5 text-center' : 'pl-3 pr-1.5 text-left'
-              }`}
-            >
-              সাইজ
-            </th>
-            <th className="py-1.5 px-2 text-right w-[1%] whitespace-nowrap">
-              ডজন দাম
-            </th>
-            <th className="py-1.5 px-2 text-right w-[1%] whitespace-nowrap">
-              পিস দাম
-            </th>
-            <th className="py-1.5 pl-1.5 pr-2.5 text-right w-[1%] whitespace-nowrap">
-              হিসাব
-            </th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-200 dark:divide-zinc-700/80 tabular-nums">
-          {table.rows.map((row) => (
-            <tr
-              key={row.id}
-              className={`odd:bg-white even:bg-sky-50 dark:odd:bg-[#222222] dark:even:bg-[#2c313a] hover:bg-rose-50/70 dark:hover:bg-rose-950/30 transition-colors ${
-                row.stockStatus === 'out' ? 'opacity-60' : ''
-              }`}
-            >
-              {table.hasQuality && (
-                <td className="py-1.5 pl-3 pr-1.5 align-middle text-slate-800 dark:text-zinc-200 font-medium break-words">
-                  {row.quality || '—'}
-                </td>
-              )}
+        const sortedRows = [...bucket.allRows]
+          .sort((a, b) => {
+            const qCmp = compareQualities(a.row.quality, b.row.quality);
+            if (qCmp !== 0) return qCmp;
+            if (hasSize && (a.row.size.trim() || b.row.size.trim())) {
+              const sCmp = compareSizes(a.row.size, b.row.size);
+              if (sCmp !== 0) return sCmp;
+            }
+            return a.idx - b.idx;
+          })
+          .map((entry) => entry.row);
 
-              <td
-                className={`py-1.5 align-middle font-bold text-slate-900 dark:text-white break-words ${
-                  table.hasQuality ? 'px-1.5 text-center' : 'pl-3 pr-1.5 text-left'
-                }`}
-              >
-                <span>{row.size}</span>
-                {row.stockStatus === 'low' && (
-                  <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 ml-1">
-                    · কম
-                  </span>
-                )}
-                {row.stockStatus === 'out' && (
-                  <span className="text-[10px] font-medium text-red-600 dark:text-red-400 ml-1">
-                    · শেষ
-                  </span>
-                )}
-              </td>
+        return {
+          key: bucketKey,
+          searchScore: computeSearchScore(bucket.searchCount, bucket.lastSearchedAt),
+          searchCount: bucket.searchCount,
+          lastSearchedAt: bucket.lastSearchedAt,
+          earliestIdx: bucket.earliestIdx,
+          menuGroup: bucket.menuGroup,
+          productName: bucket.productName,
+          hasImage,
+          hasQuality,
+          hasSize,
+          sections: [
+            {
+              key: bucketKey,
+              subCategory: bucket.subCategory,
+              fabricNote:
+                sortedRows.map((r) => r.fabricNote.trim()).find(Boolean) || '',
+              earliestIdx: bucket.earliestIdx,
+              rows: sortedRows,
+            },
+          ],
+        };
+      }
+    );
 
-              <td className="py-1.5 px-2 align-middle text-right font-bold text-rose-600 dark:text-rose-400 w-[1%] whitespace-nowrap">
-                {formatTaka(row.dozenPrice)}
-              </td>
+    list.sort((a, b) => {
+      if (Math.abs(b.searchScore - a.searchScore) > 0.05) {
+        return b.searchScore - a.searchScore;
+      }
+      if (b.lastSearchedAt !== a.lastSearchedAt) {
+        return b.lastSearchedAt - a.lastSearchedAt;
+      }
+      if (b.searchCount !== a.searchCount) {
+        return b.searchCount - a.searchCount;
+      }
+      return a.earliestIdx - b.earliestIdx;
+    });
 
-              <td className="py-1.5 px-2 align-middle text-right font-semibold text-slate-800 dark:text-zinc-100 w-[1%] whitespace-nowrap">
-                {formatTaka(row.piecePrice)}
-              </td>
-
-              <td className="py-1 pl-1.5 pr-2.5 align-middle text-right w-[1%] whitespace-nowrap">
-                <button
-                  type="button"
-                  onClick={() => onAddToEstimate(row, 'dozen')}
-                  title="দর হিসাবে যোগ করুন"
-                  aria-label={`${table.productName} ${table.subCategory} সাইজ ${row.size} হিসাবে যোগ করুন`}
-                  className="inline-flex items-center justify-center w-7 h-7 sm:w-7.5 sm:h-7.5 rounded-lg bg-white dark:bg-zinc-800 border border-rose-300 dark:border-zinc-600 hover:bg-rose-600 hover:border-rose-600 hover:text-white text-rose-600 dark:text-rose-400 active:scale-95 transition-all shadow-2xs"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
+    return list;
+  }, [rows, allRows, popularCounts]);
 
   return (
     <>
-      <div className="space-y-4">
-        {/* Pictured Product Cards (auto-generated when image/Drive link is present in sheet) */}
-        {photoTables.length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
-            {photoTables.map((table) => (
-              <article
-                key={table.key}
-                aria-label={`${table.productName} ${table.subCategory}`}
-                className="animate-fade-up bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 overflow-hidden"
-              >
-                <ProductImage
-                  src={table.imageUrl}
-                  alt={`${table.productName} ${table.subCategory}`.trim()}
-                  onZoom={(resolvedUrl) =>
-                    setZoomedImage({
-                      url: resolvedUrl,
-                      title: `${table.productName}${
-                        table.subCategory && table.subCategory !== table.productName
-                          ? ` · ${table.subCategory}`
-                          : ''
-                      }`,
-                    })
-                  }
-                />
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 items-start">
+        {companyTables.map((company) => {
+          const sizeCellFirst = !company.hasImage && !company.hasQuality;
+          const section = company.sections[0];
+          const categoryName = section?.subCategory || '';
+          const fabricNote = section?.fabricNote || '';
 
-                {/* Product Name + Details right beneath the picture */}
-                <div className="px-3.5 py-2.5 bg-rose-600 dark:bg-rose-700 text-white border-y border-rose-700/40 dark:border-rose-800">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
-                      <h2 className="text-[15px] sm:text-base font-bold text-white leading-snug break-words">
-                        {table.productName}
-                      </h2>
-                      {table.subCategory && table.subCategory !== table.productName && (
-                        <span className="text-xs font-semibold text-rose-100 break-words">
-                          {table.subCategory}
-                        </span>
-                      )}
-                    </div>
-                    {table.popularity > 0 && (
-                      <span className="text-[10px] font-bold text-amber-200 whitespace-nowrap shrink-0">
-                        ★ বেশি খোঁজা
+          return (
+            <section
+              key={company.key}
+              aria-label={`${company.productName}${categoryName ? ` ${categoryName}` : ''}`}
+              className="animate-fade-up bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 overflow-hidden"
+            >
+              {/* Structured Table Head: Company (item_name) + Category (main) + Menu */}
+              <div className="px-3.5 py-2.5 bg-gradient-to-r from-rose-600 to-rose-500 dark:from-rose-700 dark:to-rose-600 text-white border-b border-rose-700/40 dark:border-rose-800 space-y-1">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <h2 className="text-[15px] sm:text-base font-extrabold text-white leading-snug break-words tracking-tight">
+                      {company.productName}
+                    </h2>
+                    {categoryName && (
+                      <span className="text-xs sm:text-[13px] font-bold text-amber-100 break-words">
+                        · {categoryName}
                       </span>
                     )}
                   </div>
-                  {(table.fabricNote || table.menuGroup) && (
-                    <p className="text-[11px] text-rose-100/90 mt-0.5 break-words">
-                      {[table.menuGroup, table.fabricNote].filter(Boolean).join(' · ')}
-                    </p>
+
+                  {company.menuGroup && (
+                    <span className="shrink-0 pt-0.5 text-[11px] font-semibold text-rose-100 whitespace-nowrap">
+                      {company.menuGroup}
+                    </span>
                   )}
                 </div>
 
-                {renderPriceRowsTable(table)}
-              </article>
-            ))}
-          </div>
-        )}
-
-        {/* Standard Compact Price Tables (for items without pictures) */}
-        {plainTables.length > 0 && (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
-            {plainTables.map((table) => (
-              <section
-                key={table.key}
-                aria-label={`${table.productName} ${table.subCategory}`}
-                className="animate-fade-up bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 overflow-hidden"
-              >
-                <div className="px-3.5 py-2 bg-rose-600 dark:bg-rose-700 text-white border-b border-rose-700/40 dark:border-rose-800">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
-                      <h2 className="text-[15px] sm:text-base font-bold text-white leading-snug break-words">
-                        {table.productName}
-                      </h2>
-                      {table.subCategory && table.subCategory !== table.productName && (
-                        <span className="text-xs font-semibold text-rose-100 break-words">
-                          {table.subCategory}
-                        </span>
-                      )}
-                      {table.fabricNote && (
-                        <span className="text-[11px] text-rose-100/85 break-words">
-                          · {table.fabricNote}
-                        </span>
-                      )}
-                    </div>
-                    {table.popularity > 0 && (
-                      <span className="text-[10px] font-bold text-amber-200 whitespace-nowrap shrink-0">
-                        ★ বেশি খোঁজা
-                      </span>
-                    )}
+                {fabricNote && (
+                  <div className="pt-1 border-t border-white/15 text-[11px] font-medium text-rose-100/95 break-words">
+                    {fabricNote}
                   </div>
-                </div>
+                )}
+              </div>
 
-                {renderPriceRowsTable(table)}
-              </section>
-            ))}
-          </div>
-        )}
+              {/* Compact Table Body (text & compact-photo support) */}
+              <div className="w-full">
+                <table className="w-full table-auto text-[12px] sm:text-[13px] border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 dark:bg-zinc-900 border-b border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 text-[11px] sm:text-xs font-bold">
+                      {company.hasImage && (
+                        <th className="py-1.5 pl-3 pr-1.5 text-left w-[1%] whitespace-nowrap">
+                          ছবি
+                        </th>
+                      )}
+                      {company.hasQuality && (
+                        <th
+                          className={`py-1.5 ${
+                            company.hasImage ? 'px-1.5' : 'pl-3 pr-1.5'
+                          } text-left`}
+                        >
+                          কোয়ালিটি
+                        </th>
+                      )}
+                      {company.hasSize && (
+                        <th
+                          className={`py-1.5 ${
+                            sizeCellFirst
+                              ? 'pl-3 pr-1.5 text-left'
+                              : 'px-1.5 text-center'
+                          }`}
+                        >
+                          সাইজ
+                        </th>
+                      )}
+                      <th className="py-1.5 px-2 text-right whitespace-nowrap">
+                        ডজন দাম
+                      </th>
+                      <th className="py-1.5 px-2 text-right whitespace-nowrap">
+                        পিস দাম
+                      </th>
+                      <th className="py-1.5 pl-1.5 pr-2.5 text-right w-[1%] whitespace-nowrap">
+                        হিসাব
+                      </th>
+                    </tr>
+                  </thead>
+
+                  <tbody className="divide-y divide-slate-200 dark:divide-zinc-700/80 tabular-nums">
+                    {section.rows.map((row) => {
+                      const rowImg = (row.imageUrl || '').trim();
+                      const previewTitle = [
+                        company.productName,
+                        section.subCategory,
+                        row.size ? `সাইজ ${row.size}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+
+                      return (
+                        <tr
+                          key={row.id}
+                          className={`odd:bg-white even:bg-sky-50 dark:odd:bg-[#222222] dark:even:bg-[#2c313a] hover:bg-rose-50/70 dark:hover:bg-rose-950/30 transition-colors ${
+                            row.stockStatus === 'out' ? 'opacity-60' : ''
+                          }`}
+                        >
+                          {company.hasImage && (
+                            <td className="py-1.5 pl-3 pr-1.5 align-middle w-[1%] whitespace-nowrap">
+                              {rowImg ? (
+                                <ProductThumbnail
+                                  src={rowImg}
+                                  alt={previewTitle}
+                                  onHoldStart={(resolvedUrl) =>
+                                    setHoldPreview({
+                                      url: resolvedUrl,
+                                      title: previewTitle,
+                                      subtitle: company.menuGroup || undefined,
+                                    })
+                                  }
+                                  onHoldEnd={() => setHoldPreview(null)}
+                                />
+                              ) : null}
+                            </td>
+                          )}
+
+                          {company.hasQuality && (
+                            <td
+                              className={`py-1.5 align-middle text-slate-800 dark:text-zinc-200 font-medium break-words ${
+                                company.hasImage ? 'px-1.5' : 'pl-3 pr-1.5'
+                              }`}
+                            >
+                              {row.quality}
+                            </td>
+                          )}
+
+                          {company.hasSize && (
+                            <td
+                              className={`py-1.5 align-middle font-bold text-slate-900 dark:text-white break-words ${
+                                sizeCellFirst
+                                  ? 'pl-3 pr-1.5 text-left'
+                                  : 'px-1.5 text-center'
+                              }`}
+                            >
+                              <span>{row.size}</span>
+                              {row.stockStatus === 'low' && (
+                                <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 ml-1">
+                                  · কম
+                                </span>
+                              )}
+                              {row.stockStatus === 'out' && (
+                                <span className="text-[10px] font-medium text-red-600 dark:text-red-400 ml-1">
+                                  · শেষ
+                                </span>
+                              )}
+                            </td>
+                          )}
+
+                          <td className="py-1.5 px-2 align-middle text-right font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                            {row.dozenPrice > 0 ? formatTaka(row.dozenPrice) : ''}
+                          </td>
+
+                          <td className="py-1.5 px-2 align-middle text-right font-semibold text-slate-800 dark:text-zinc-100 whitespace-nowrap">
+                            {row.piecePrice > 0 ? formatTaka(row.piecePrice) : ''}
+                          </td>
+
+                          <td className="py-1 pl-1.5 pr-2.5 align-middle text-right w-[1%] whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => onAddToEstimate(row, 'dozen')}
+                              title="দর হিসাবে যোগ করুন"
+                              aria-label={`${previewTitle} হিসাবে যোগ করুন`}
+                              className="inline-flex items-center justify-center w-7 h-7 sm:w-7.5 sm:h-7.5 rounded-lg bg-white dark:bg-zinc-800 border border-rose-300 dark:border-zinc-600 hover:bg-rose-600 hover:border-rose-600 hover:text-white text-rose-600 dark:text-rose-400 active:scale-95 transition-all shadow-2xs"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          );
+        })}
       </div>
 
-      {/* Full Image Zoom Lightbox */}
-      {zoomedImage && (
+      {/* Hold-Only Image Preview Overlay (opens on long press, minimizes immediately on release) */}
+      {holdPreview && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-6 backdrop-blur-xs"
+          className="no-callout fixed inset-0 z-50 flex items-center justify-center bg-black/82 backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
-          aria-label={zoomedImage.title}
-          onClick={() => setZoomedImage(null)}
+          aria-label={holdPreview.title}
+          onPointerUp={() => setHoldPreview(null)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
         >
-          <div
-            className="animate-modal-pop relative max-w-2xl w-full bg-white dark:bg-[#222222] rounded-2xl overflow-hidden shadow-2xl border border-slate-700"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-2.5 bg-rose-600 text-white flex items-center justify-between gap-2">
-              <span className="text-sm font-bold truncate">{zoomedImage.title}</span>
-              <button
-                type="button"
-                onClick={() => setZoomedImage(null)}
-                aria-label="ছবি বন্ধ করুন"
-                className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
+          <div className="animate-modal-pop max-w-lg w-full bg-white dark:bg-[#222222] rounded-2xl overflow-hidden shadow-2xl border border-slate-700 pointer-events-none">
+            <div className="px-4 py-2 bg-rose-600 text-white flex items-baseline justify-between gap-2">
+              <span className="text-sm font-bold truncate">{holdPreview.title}</span>
+              {holdPreview.subtitle && (
+                <span className="text-[11px] text-rose-100 shrink-0">
+                  {holdPreview.subtitle}
+                </span>
+              )}
             </div>
-            <div className="bg-black flex items-center justify-center max-h-[75vh]">
+            <div className="bg-black flex items-center justify-center max-h-[70vh]">
               <img
-                src={zoomedImage.url}
-                alt={zoomedImage.title}
+                src={holdPreview.url}
+                alt={holdPreview.title}
+                draggable={false}
                 referrerPolicy="no-referrer"
-                className="max-h-[75vh] w-auto object-contain"
+                className="max-h-[70vh] w-auto object-contain select-none"
               />
+            </div>
+            <div className="px-4 py-2 bg-slate-900 text-center text-[11px] font-semibold text-zinc-300">
+              ছেড়ে দিলে ছবি ছোট হয়ে যাবে
             </div>
           </div>
         </div>

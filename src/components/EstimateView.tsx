@@ -72,13 +72,13 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
     ].filter(Boolean);
 
     const itemLines = lines.map((l, idx) => {
-      const details = [l.quality ? l.quality : '', `সাইজ ${l.size}`]
+      const details = [l.quality ? l.quality : '', l.size ? `সাইজ ${l.size}` : '']
         .filter(Boolean)
         .join(', ');
       const unitLabel = l.unit === 'dozen' ? 'ডজন' : 'পিস';
       const lineTotal = Math.round(l.qty * l.unitPrice * 100) / 100;
       return [
-        `${convertToBnDigit(idx + 1)}. *${l.itemName}* (${details})`,
+        `${convertToBnDigit(idx + 1)}. *${l.itemName}*${details ? ` (${details})` : ''}`,
         `   ${convertToBnDigit(l.qty)} ${unitLabel} × ${formatTaka(l.unitPrice)} = *${formatTaka(lineTotal)}*`,
       ].join('\n');
     });
@@ -214,7 +214,7 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
               const lineTotal = Math.round(line.qty * line.unitPrice * 100) / 100;
               const subDetails = [
                 line.quality ? line.quality : '',
-                `সাইজ ${line.size}`,
+                line.size ? `সাইজ ${line.size}` : '',
                 `${formatTaka(line.unitPrice)}/${line.unit === 'dozen' ? 'ডজন' : 'পিস'}`,
               ]
                 .filter(Boolean)

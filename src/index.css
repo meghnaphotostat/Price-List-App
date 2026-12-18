@@ -30,6 +30,12 @@
   scrollbar-width: none;
 }
 
+.no-callout {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* Subtle UI micro-animations */
 @keyframes fadeUpIn {
   from {
