@@ -27,12 +27,20 @@ import {
   scoreRowMatch,
   scoreRowSimilarity,
 } from './utils/searchEngine';
+import {
+  fetchPublishedStoreConfig,
+  readAutoConnectConfigFromUrl,
+} from './utils/storeConfig';
 
 const CONFIG_KEY = 'sujan_pricelist_config_v1';
+const DISCONNECTED_KEY = 'sujan_pricelist_disconnected_v1';
 const ROWS_CACHE_KEY = 'sujan_pricelist_rows_v5';
 const ESTIMATE_KEY = 'sujan_pricelist_estimate_v1';
 const POPULAR_KEY = 'sujan_pricelist_popular_v1';
 const PENDING_SYNC_KEY = 'sujan_pricelist_pending_sync_v1';
+
+const DEFAULT_APPS_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbw2mshfknelM4G2n4lVvgSCgY2qCi3ev4Z9oHXCylXwOP6mP8aHh8pyfzpRFE9UZgbjVQ/exec';
 
 interface PendingMutation {
   action: 'addPrice' | 'editPrice';
@@ -63,23 +71,54 @@ function savePendingMutations(items: PendingMutation[]) {
 }
 
 const DEFAULT_CONFIG: SheetConfig = {
-  mode: 'demo',
+  mode: 'apps_script',
   sheetUrl: '',
   sheetTabName: '',
-  appsScriptUrl: '',
+  appsScriptUrl: DEFAULT_APPS_SCRIPT_URL,
   autoRefreshSeconds: 15,
   shopName: 'সুজন গার্মেন্টস',
   shopOwner: 'পরিচালনায়ঃ সুজন | মোবাইল: 019122-88470',
   shopAddress: 'বাগানবাড়ি রোড, ভৈরব বাজার',
 };
 
+function isManuallyDisconnected(): boolean {
+  try {
+    return localStorage.getItem(DISCONNECTED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 function loadSavedConfig(): SheetConfig {
   try {
     const raw = localStorage.getItem(CONFIG_KEY);
     if (!raw) return DEFAULT_CONFIG;
-    return { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw) as Partial<SheetConfig>;
+    // Upgrade legacy unconfigured demo storage automatically unless owner explicitly deleted connection
+    if (
+      !isManuallyDisconnected() &&
+      parsed.mode === 'demo' &&
+      !parsed.appsScriptUrl &&
+      !parsed.sheetUrl
+    ) {
+      return {
+        ...DEFAULT_CONFIG,
+        ...parsed,
+        mode: 'apps_script',
+        appsScriptUrl: DEFAULT_APPS_SCRIPT_URL,
+      };
+    }
+    return { ...DEFAULT_CONFIG, ...parsed };
   } catch {
     return DEFAULT_CONFIG;
+  }
+}
+
+function hasLocalSavedConfig(): boolean {
+  try {
+    return Boolean(localStorage.getItem(CONFIG_KEY)) || isManuallyDisconnected();
+  } catch {
+    return false;
   }
 }
 
@@ -319,10 +358,86 @@ export default function App() {
     };
   }, [syncLiveSheet, showToast]);
 
+  const preloadedImagesRef = useRef<Set<string>>(new Set());
+
+  // Silently warm browser/Service Worker cache for product images while online so they open offline
   useEffect(() => {
-    if (config.mode !== 'demo') {
-      void syncLiveSheet(config, true);
+    if (!isOnline || rows.length === 0) return;
+    const toPreload: string[] = [];
+    for (const r of rows) {
+      const u = (r.imageUrl || '').trim();
+      if (!u || !/^https?:\/\//i.test(u)) continue;
+      if (preloadedImagesRef.current.has(u)) continue;
+      toPreload.push(u);
+      if (toPreload.length >= 60) break;
     }
+    if (toPreload.length === 0) return;
+
+    let cancelled = false;
+    let idx = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const loadNext = () => {
+      if (cancelled || idx >= toPreload.length || !navigator.onLine) return;
+      const url = toPreload[idx++];
+      preloadedImagesRef.current.add(url);
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+      if (idx < toPreload.length) {
+        timer = setTimeout(loadNext, 120);
+      }
+    };
+
+    timer = setTimeout(loadNext, 500);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [rows, isOnline]);
+
+  useEffect(() => {
+    let active = true;
+
+    const initStoreConfig = async () => {
+      const urlPatch = readAutoConnectConfigFromUrl(DEFAULT_CONFIG);
+      if (urlPatch) {
+        const merged: SheetConfig = { ...config, ...urlPatch };
+        if (!active) return;
+        setConfig(merged);
+        try {
+          localStorage.setItem(CONFIG_KEY, JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+        await syncLiveSheet(merged, false, 'লাইভ গুগল শিট স্বয়ংক্রিয়ভাবে সংযুক্ত হয়েছে');
+        return;
+      }
+
+      if (!hasLocalSavedConfig()) {
+        const publishedPatch = await fetchPublishedStoreConfig(DEFAULT_CONFIG);
+        if (publishedPatch && active) {
+          const merged: SheetConfig = { ...DEFAULT_CONFIG, ...publishedPatch };
+          setConfig(merged);
+          try {
+            localStorage.setItem(CONFIG_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          await syncLiveSheet(merged, true);
+          return;
+        }
+      }
+
+      if (config.mode !== 'demo') {
+        await syncLiveSheet(config, true);
+      }
+    };
+
+    void initStoreConfig();
+    return () => {
+      active = false;
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -582,6 +697,11 @@ export default function App() {
     setConfig(nextConfig);
     try {
       localStorage.setItem(CONFIG_KEY, JSON.stringify(nextConfig));
+      if (nextConfig.mode === 'demo' && !nextConfig.appsScriptUrl && !nextConfig.sheetUrl) {
+        localStorage.setItem(DISCONNECTED_KEY, '1');
+      } else {
+        localStorage.removeItem(DISCONNECTED_KEY);
+      }
     } catch {
       // ignore
     }
@@ -593,6 +713,7 @@ export default function App() {
     setConfig(nextConfig);
     try {
       localStorage.setItem(CONFIG_KEY, JSON.stringify(nextConfig));
+      localStorage.setItem(DISCONNECTED_KEY, '1');
     } catch {
       // ignore
     }
@@ -601,6 +722,25 @@ export default function App() {
     setSelectedSubCategory('ALL');
     setLastError(null);
     showToast('স্যাম্পল মূল্য তালিকা রিসেট হয়েছে');
+  };
+
+  const handleDeleteConnection = () => {
+    const nextConfig: SheetConfig = {
+      ...config,
+      mode: 'demo',
+      appsScriptUrl: '',
+      sheetUrl: '',
+      sheetTabName: '',
+    };
+    setConfig(nextConfig);
+    try {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(nextConfig));
+      localStorage.setItem(DISCONNECTED_KEY, '1');
+    } catch {
+      // ignore
+    }
+    setLastError(null);
+    showToast('গুগল শিট ও Apps Script কানেকশন ডিলিট করা হয়েছে');
   };
 
   return (
@@ -740,6 +880,7 @@ export default function App() {
             unlockedLabel={unlockedRole.label || 'অ্যাডমিন'}
             isMasterAdmin={unlockedRole.isMaster}
             onSaveConfig={handleSaveConfig}
+            onDeleteConnection={handleDeleteConnection}
             onResetToDemo={handleResetToDemo}
             onSaveRow={handleSaveEntry}
             onEditRowModal={(row) => {

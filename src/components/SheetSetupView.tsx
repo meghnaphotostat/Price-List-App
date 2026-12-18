@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Check,
+  ChevronDown,
   Code2,
   Copy,
   Database,
@@ -16,6 +17,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Share2,
   ShieldCheck,
   Smartphone,
   Store,
@@ -26,6 +28,7 @@ import { APPS_SCRIPT_BACKEND_CODE, buildSampleCsv } from '../data/appsScriptTemp
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { PriceRow, SheetConfig, SheetMode, StockStatus } from '../types/pricelist';
 import { normalizeImageUrl } from '../utils/googleSheets';
+import { buildCustomerShareUrl } from '../utils/storeConfig';
 import {
   AccessGrant,
   addAccessGrant,
@@ -49,6 +52,7 @@ interface SheetSetupViewProps {
   unlockedLabel: string;
   isMasterAdmin: boolean;
   onSaveConfig: (next: SheetConfig) => Promise<void>;
+  onDeleteConnection: () => void;
   onResetToDemo: () => void;
   onSaveRow: (row: PriceRow, isEdit: boolean) => Promise<void>;
   onEditRowModal: (row: PriceRow) => void;
@@ -72,6 +76,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   unlockedLabel,
   isMasterAdmin,
   onSaveConfig,
+  onDeleteConnection,
   onResetToDemo,
   onSaveRow,
   onEditRowModal,
@@ -83,7 +88,14 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   const [showManualInstallHelp, setShowManualInstallHelp] = useState(false);
   const [draft, setDraft] = useState<SheetConfig>(config);
   const [copiedScript, setCopiedScript] = useState(false);
+  const [copiedCustomerLink, setCopiedCustomerLink] = useState(false);
   const [showScriptCode, setShowScriptCode] = useState(false);
+
+  // Organized collapsible Settings panels (open on click / dropdown)
+  const [openPriceEditor, setOpenPriceEditor] = useState(false);
+  const [openAddProduct, setOpenAddProduct] = useState(false);
+  const [openAppInfo, setOpenAppInfo] = useState(false);
+  const [openSheetConnection, setOpenSheetConnection] = useState(false);
 
   // Sync draft when external config changes
   useEffect(() => {
@@ -483,26 +495,43 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       {/* ─────────────────────────────────────────────────────────── */}
       {/* 1. TOP SECTION: Product Price Change (প্রোডাক্ট দাম পরিবর্তন) */}
       {/* ─────────────────────────────────────────────────────────── */}
-      <div className="bg-white dark:bg-[#262626] p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-3">
-          <div className="flex items-center gap-2.5">
-            <Edit3 className="w-5 h-5 text-rose-600" />
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                প্রোডাক্ট দাম পরিবর্তন ও আপডেট
+      <div className="bg-white dark:bg-[#262626] rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={openPriceEditor}
+          onClick={() => setOpenPriceEditor((v) => !v)}
+          className="w-full p-4 sm:p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/80 dark:hover:bg-zinc-800/60 transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/50 flex items-center justify-center shrink-0">
+              <Edit3 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                প্রোডাক্ট দাম ও ডাটা পরিবর্তন
               </h2>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">
-                বর্তমান {convertToBnDigit(rowCount)} টি আইটেমের ডজন, পিস ও স্টক দ্রুত পরিবর্তন করুন
+              <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                মোট {convertToBnDigit(rowCount)} টি আইটেমের ডজন, পিস ও স্টক আপডেট করুন
               </p>
             </div>
           </div>
-        </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-400 shrink-0">
+            <span>{openPriceEditor ? 'বন্ধ করুন' : 'খুলুন'}</span>
+            <ChevronDown
+              className={`w-4 h-4 transition-transform duration-200 ${
+                openPriceEditor ? 'rotate-180' : ''
+              }`}
+            />
+          </span>
+        </button>
 
-        {config.mode === 'sheet_csv' && (
-          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-[11px] sm:text-xs text-amber-800 dark:text-amber-200">
-            বর্তমানে CSV রিড-অনলি মোড চলছে — এখানে পরিবর্তন করলে ডিভাইসে দেখাবে; সরাসরি গুগল শিটে সেভ করতে নিচে <strong>Apps Script URL</strong> চালু করুন।
-          </div>
-        )}
+        {openPriceEditor && (
+          <div className="px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4">
+            {config.mode === 'sheet_csv' && (
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-[11px] sm:text-xs text-amber-800 dark:text-amber-200">
+                বর্তমানে CSV রিড-অনলি মোড চলছে — এখানে পরিবর্তন করলে ডিভাইসে দেখাবে; সরাসরি গুগল শিটে সেভ করতে নিচে <strong>Apps Script URL</strong> চালু করুন।
+              </div>
+            )}
 
         {/* Filter controls */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -663,26 +692,48 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
               : `আরও দেখুন (মোট ${convertToBnDigit(filteredPriceRows.length)} টি)`}
           </button>
         )}
+          </div>
+        )}
       </div>
 
       {/* ─────────────────────────────────────────────────────────── */}
       {/* 2. SEPARATE SECTION: Add New Product (নতুন প্রোডাক্ট যোগ)     */}
       {/* ─────────────────────────────────────────────────────────── */}
-      <form
-        onSubmit={handleAddNewSubmit}
-        className="bg-white dark:bg-[#262626] p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs space-y-4"
-      >
-        <div className="flex items-center gap-2.5 border-b border-slate-100 dark:border-zinc-800 pb-3">
-          <PlusCircle className="w-5 h-5 text-rose-600" />
-          <div>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-              নতুন প্রোডাক্ট যোগ করুন
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-zinc-400">
-              বর্তমান শিটের সব ফিল্ড অনুযায়ী সরাসরি নতুন আইটেম ও দাম যোগ করুন
-            </p>
+      <div className="bg-white dark:bg-[#262626] rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={openAddProduct}
+          onClick={() => setOpenAddProduct((v) => !v)}
+          className="w-full p-4 sm:p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/80 dark:hover:bg-zinc-800/60 transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/50 flex items-center justify-center shrink-0">
+              <PlusCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                নতুন প্রোডাক্ট যোগ করুন
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                বর্তমান শিটের সব ফিল্ড অনুযায়ী সরাসরি নতুন আইটেম ও দাম যোগ করুন
+              </p>
+            </div>
           </div>
-        </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-400 shrink-0">
+            <span>{openAddProduct ? 'বন্ধ করুন' : 'খুলুন'}</span>
+            <ChevronDown
+              className={`w-4 h-4 transition-transform duration-200 ${
+                openAddProduct ? 'rotate-180' : ''
+              }`}
+            />
+          </span>
+        </button>
+
+        {openAddProduct && (
+          <form
+            onSubmit={handleAddNewSubmit}
+            className="px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4"
+          >
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
@@ -853,23 +904,45 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
           <PlusCircle className="w-4 h-4" />
           {addingNew ? 'যোগ হচ্ছে...' : 'নতুন প্রোডাক্ট যোগ করুন'}
         </button>
-      </form>
+          </form>
+        )}
+      </div>
 
       {/* ─────────────────────────────────────────────────────────── */}
       {/* 3. APP INFO, DATA, NAME, MOBILE & PIN ACCESS CONTROL        */}
       {/* ─────────────────────────────────────────────────────────── */}
-      <div className="bg-white dark:bg-[#262626] p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs space-y-5">
-        <div className="flex items-center gap-2.5 border-b border-slate-100 dark:border-zinc-800 pb-3">
-          <Store className="w-5 h-5 text-rose-600" />
-          <div>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-              অ্যাপের তথ্য, ডাটা ও পিন নিরাপত্তা
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-zinc-400">
-              দোকানের নাম, মোবাইল নম্বর, ঠিকানা, ডাটা ব্যাকআপ এবং অনুমোদিত পিন নিয়ন্ত্রণ
-            </p>
+      <div className="bg-white dark:bg-[#262626] rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={openAppInfo}
+          onClick={() => setOpenAppInfo((v) => !v)}
+          className="w-full p-4 sm:p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/80 dark:hover:bg-zinc-800/60 transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/50 flex items-center justify-center shrink-0">
+              <Store className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                অ্যাপের তথ্য, ডাটা ও পিন নিরাপত্তা
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                দোকানের নাম, মোবাইল নম্বর, ঠিকানা, ব্যাকআপ এবং অনুমোদিত পিন নিয়ন্ত্রণ
+              </p>
+            </div>
           </div>
-        </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-400 shrink-0">
+            <span>{openAppInfo ? 'বন্ধ করুন' : 'খুলুন'}</span>
+            <ChevronDown
+              className={`w-4 h-4 transition-transform duration-200 ${
+                openAppInfo ? 'rotate-180' : ''
+              }`}
+            />
+          </span>
+        </button>
+
+        {openAppInfo && (
+          <div className="px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-5">
 
         {/* Shop Info Form */}
         <form onSubmit={handleSaveConfigSubmit} className="space-y-3">
@@ -1079,34 +1152,69 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
             স্যাম্পল ডাটা রিসেট
           </button>
         </div>
+          </div>
+        )}
       </div>
 
       {/* ─────────────────────────────────────────────────────────── */}
       {/* 4. BOTTOM SECTION: গুগল শিট লাইভ কানেকশন (Google Sheet Sync) */}
       {/* ─────────────────────────────────────────────────────────── */}
-      <form
-        onSubmit={handleSaveConfigSubmit}
-        className="bg-white dark:bg-[#262626] p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-3">
-          <div className="flex items-center gap-2.5">
-            <FileSpreadsheet className="w-5 h-5 text-rose-600" />
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                গুগল শিট লাইভ কানেকশন
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-zinc-400">
-                শিটের সাথে সরাসরি সংযোগ ও ২-মুখী সিঙ্ক সেটআপ
+      <div className="bg-white dark:bg-[#262626] rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={openSheetConnection}
+          onClick={() => setOpenSheetConnection((v) => !v)}
+          className="w-full p-4 sm:p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/80 dark:hover:bg-zinc-800/60 transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/50 flex items-center justify-center shrink-0">
+              <FileSpreadsheet className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                  গুগল শিট লাইভ কানেকশন
+                </h2>
+                {config.mode !== 'demo' ? (
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                    সংযুক্ত
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 text-[10px] font-bold">
+                    বন্ধ
+                  </span>
+                )}
+                {lastError && (
+                  <span className="px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 text-[10px] font-bold">
+                    সতর্কতা
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                Apps Script URL, কাস্টমার শেয়ার লিংক, কলাম ও ডিলিট অপশন
               </p>
             </div>
           </div>
-        </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-400 shrink-0">
+            <span>{openSheetConnection ? 'বন্ধ করুন' : 'খুলুন'}</span>
+            <ChevronDown
+              className={`w-4 h-4 transition-transform duration-200 ${
+                openSheetConnection ? 'rotate-180' : ''
+              }`}
+            />
+          </span>
+        </button>
 
-        {lastError && (
-          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs sm:text-sm text-red-700 dark:text-red-300">
-            {lastError}
-          </div>
-        )}
+        {openSheetConnection && (
+          <form
+            onSubmit={handleSaveConfigSubmit}
+            className="px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4"
+          >
+            {lastError && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs sm:text-sm text-red-700 dark:text-red-300">
+                {lastError}
+              </div>
+            )}
 
         {/* Mode Selector */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -1231,14 +1339,104 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
           </div>
         )}
 
-        <button
-          type="submit"
-          disabled={isSyncing}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold transition-colors disabled:opacity-60"
-        >
-          {isSyncing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-          কানেকশন সেভ ও লাইভ ডাটা আনুন
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="submit"
+            disabled={isSyncing}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold transition-colors disabled:opacity-60"
+          >
+            {isSyncing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            কানেকশন সেভ ও লাইভ ডাটা আনুন
+          </button>
+
+          {(draft.appsScriptUrl.trim() || draft.sheetUrl.trim() || config.mode !== 'demo') && (
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteConnection();
+                setDraft((prev) => ({
+                  ...prev,
+                  mode: 'demo',
+                  appsScriptUrl: '',
+                  sheetUrl: '',
+                  sheetTabName: '',
+                }));
+              }}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/70 text-xs sm:text-sm font-bold transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+              কানেকশন ডিলিট করুন
+            </button>
+          )}
+        </div>
+
+        {/* Customer Auto-Connect URL & Permanent Config Export */}
+        {((draft.mode === 'apps_script' && draft.appsScriptUrl.trim()) ||
+          (draft.mode === 'sheet_csv' && draft.sheetUrl.trim())) && (
+          <div className="p-3.5 rounded-xl bg-emerald-50/75 dark:bg-emerald-950/25 border border-emerald-200/90 dark:border-emerald-900/60 space-y-2.5">
+            <div>
+              <div className="text-xs sm:text-sm font-bold text-emerald-900 dark:text-emerald-200">
+                কাস্টমারের সরাসরি লিংক (কোনো সেটআপ ছাড়াই চলবে)
+              </div>
+              <p className="text-[11px] text-emerald-800/85 dark:text-emerald-300/85 mt-0.5 leading-relaxed">
+                এই লিংকটি কাস্টমারকে দিলে লিংকে ঢুকেই সরাসরি আপনার গুগল শিটের সব দাম দেখাবে। আর মূল ওয়েবসাইটে স্থায়ীভাবে সেভ রাখতে{' '}
+                <strong>store-config.json</strong> ডাউনলোড করে GitHub-এর{' '}
+                <code className="px-1 rounded bg-white/70 dark:bg-zinc-800">docs/store-config.json</code>-এ আপলোড করুন।
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await onSaveConfig(draft);
+                    const shareUrl = buildCustomerShareUrl(draft);
+                    await navigator.clipboard.writeText(shareUrl);
+                    setCopiedCustomerLink(true);
+                    onNotify('কাস্টমারের অটো-কানেক্ট লিংক কপি হয়েছে');
+                    setTimeout(() => setCopiedCustomerLink(false), 2500);
+                  } catch {
+                    onNotify('লিংক কপি করা যায়নি');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+              >
+                {copiedCustomerLink ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+                {copiedCustomerLink ? 'লিংক কপি হয়েছে' : 'কাস্টমারের সরাসরি লিংক কপি করুন'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const exportPayload = {
+                    mode: draft.mode,
+                    sheetUrl: draft.mode === 'sheet_csv' ? draft.sheetUrl.trim() : '',
+                    sheetTabName: draft.sheetTabName.trim(),
+                    appsScriptUrl: draft.mode === 'apps_script' ? draft.appsScriptUrl.trim() : '',
+                    autoRefreshSeconds: draft.autoRefreshSeconds,
+                    shopName: draft.shopName.trim(),
+                    shopOwner: draft.shopOwner.trim(),
+                    shopAddress: draft.shopAddress.trim(),
+                  };
+                  const blob = new Blob([JSON.stringify(exportPayload, null, 2)], {
+                    type: 'application/json;charset=utf-8;',
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'store-config.json';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  onNotify('store-config.json ডাউনলোড হয়েছে');
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold hover:bg-emerald-50 dark:hover:bg-zinc-700 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                স্থায়ী কনফিগ (store-config.json)
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Google Sheet Column Reference */}
         <div className="pt-2 border-t border-slate-100 dark:border-zinc-800 space-y-2.5">
@@ -1278,32 +1476,30 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
             <strong>ছবি যোগ করার নিয়ম:</strong> Google Drive-এ ছবি আপলোড করে <strong>Anyone with the link (Viewer)</strong> চালু করে লিংক কপি করুন এবং <strong>image (ছবি)</strong> ঘরে পেস্ট করুন।
           </div>
         </div>
-      </form>
+          </form>
+        )}
+      </div>
 
       {/* GitHub Pages & Helpline Links */}
-      <div className="bg-white dark:bg-[#262626] p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs space-y-3">
-        <h3 className="text-base font-bold text-slate-900 dark:text-white">
-          GitHub-এ আপলোড ও হোস্টিং নির্দেশিকা
-        </h3>
-        <ol className="list-decimal list-inside space-y-1.5 text-xs sm:text-sm text-slate-600 dark:text-zinc-300 leading-relaxed">
-          <li>প্রজেক্টের কোড GitHub Repository-তে আপলোড করুন।</li>
-          <li>
-            টার্মিনালে <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-xs">npm run build</code> চালালে <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-xs">dist/</code> ফোল্ডার তৈরি হবে।
-          </li>
-          <li>GitHub Repo → Settings → Pages থেকে ডিপ্লয় করলেই PWA অ্যাপ হিসেবে মোবাইলে ইনস্টল করা যাবে।</li>
-        </ol>
-
-        <div className="flex flex-wrap gap-2 pt-1">
-          <a
-            href="https://wa.me/8801816311351"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold transition-colors"
-          >
-            <ExternalLink className="w-4 h-4" />
-            WhatsApp হেল্পলাইন
-          </a>
+      <div className="bg-white dark:bg-[#262626] p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            সাপোর্ট ও GitHub হোস্টিং সহায়তা
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-zinc-400">
+            যেকোনো সমস্যা বা সেটআপের জন্য সরাসরি যোগাযোগ করুন (+8801816311351)
+          </p>
         </div>
+
+        <a
+          href="https://wa.me/8801816311351"
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold transition-colors"
+        >
+          <ExternalLink className="w-4 h-4" />
+          WhatsApp হেল্পলাইন
+        </a>
       </div>
     </section>
   );

@@ -94,6 +94,31 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: ({ request }) => request.destination === 'image',
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'all-product-images-cache',
+                expiration: {
+                  maxEntries: 250,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /store-config\.json/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'store-config-cache',
+                expiration: {
+                  maxEntries: 2,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+              },
+            },
           ],
         },
         devOptions: {
