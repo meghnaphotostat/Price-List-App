@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#e11d48" />
+  <g fill="none" stroke="#ffffff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M168 136h176l46 72-46 42-34-22v152H202V228l-34 22-46-42 46-72z" fill="#ffffff" fill-opacity="0.14" />
+    <path d="M214 136c10 26 24 38 42 38s32-12 42-38" />
+  </g>
+  <rect x="292" y="294" width="126" height="126" rx="28" fill="#ffffff" />
+  <text x="355" y="378" text-anchor="middle" font-family="sans-serif" font-weight="800" font-size="76" fill="#e11d48">৳</text>
+</svg>

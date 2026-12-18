@@ -1,0 +1,6 @@
+{
+  "name": "Sujan Garments Price List",
+  "description": "সুজন গার্মেন্টস লাইভ গুগল শিট মূল্য তালিকা, ইনস্ট্যান্ট সার্চ ও ডজন-পিস দর হিসাব অ্যাপ।",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

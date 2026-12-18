@@ -1,0 +1,169 @@
+export const APPS_SCRIPT_BACKEND_CODE = `/*******************************************************
+ * SUJAN GARMENTS PRICE LIST - GOOGLE APPS SCRIPT
+ * আপনার Products শিটের কলাম অনুযায়ী:
+ * A = menu (মেনু বার বাটন, যেমন: গেঞ্জি, প্যান্ট)
+ * B = item_name (কোম্পানি / প্রোডাক্ট, যেমন: লন্ডন বয়, মারজান)
+ * C = category (সাব-ক্যাটাগরি, যেমন: RN, RNS, রং, TAPE)
+ * D = size (সাইজ)
+ * E = dozen_price (ডজন)
+ * F = piece_price (পিছ)
+ * G = quality (কোয়ালিটি) [ঐচ্ছিক]
+ * H = note (বিবরণ) [ঐচ্ছিক]
+ * I = image (ছবি / ড্রাইভ লিংক) [ঐচ্ছিক]
+ *******************************************************/
+
+function doGet(e) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Products") || ss.getSheets()[0];
+  var rows = sheet.getDataRange().getValues();
+
+  if (rows.length < 2) {
+    return ContentService.createTextOutput(JSON.stringify({ lastUpdated: "", data: [] }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+
+  var headers = rows[0];
+  var data = [];
+
+  for (var i = 1; i < rows.length; i++) {
+    var row = rows[i];
+    var record = {};
+    var hasData = false;
+
+    for (var j = 0; j < headers.length; j++) {
+      var headerName = headers[j].toString().trim();
+      var cellValue = row[j];
+
+      if (headerName !== "") {
+        record[headerName] = cellValue;
+        if (cellValue !== "" && cellValue !== null) {
+          hasData = true;
+        }
+      }
+    }
+
+    if (hasData) {
+      data.push(record);
+    }
+  }
+
+  var lastUpdated = Utilities.formatDate(new Date(), "Asia/Dhaka", "dd/MM/yyyy hh:mm a");
+
+  return ContentService.createTextOutput(JSON.stringify({
+    lastUpdated: lastUpdated,
+    data: data
+  })).setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  try {
+    var payload = JSON.parse(e.postData.contents || "{}");
+    var action = payload.action || "addPrice";
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName("Products") || ss.getSheets()[0];
+    var data = sheet.getDataRange().getValues();
+    var headers = data[0] || [];
+
+    var colIndex = function(keys) {
+      for (var j = 0; j < headers.length; j++) {
+        var h = headers[j].toString().toLowerCase();
+        for (var k = 0; k < keys.length; k++) {
+          if (h.indexOf(keys[k]) !== -1) return j;
+        }
+      }
+      return -1;
+    };
+
+    var map = {
+      menu: colIndex(["menu", "মেনু"]),
+      company: colIndex(["item_name", "কোম্পানি", "company", "product"]),
+      sub: colIndex(["category", "সাব", "ক্যাটাগরি"]),
+      size: colIndex(["size", "সাইজ"]),
+      dozen: colIndex(["dozen", "ডজন"]),
+      piece: colIndex(["piece", "পিছ", "পিস"]),
+      quality: colIndex(["quality", "কোয়ালিটি"]),
+      note: colIndex(["note", "বিবরণ"]),
+      image: colIndex(["image", "ছবি", "photo"]),
+      stock: colIndex(["stock", "স্টক"]),
+      id: colIndex(["id", "sku"])
+    };
+
+    if (action === "editPrice") {
+      for (var i = 1; i < data.length; i++) {
+        var row = data[i];
+        var matchId = map.id >= 0 && row[map.id] && row[map.id].toString() === String(payload.id || "");
+        var matchFields =
+          (map.company < 0 || String(row[map.company]).trim() === String(payload.category || "").trim()) &&
+          (map.sub < 0 || String(row[map.sub]).trim() === String(payload.itemName || "").trim()) &&
+          (map.size < 0 || String(row[map.size]).trim() === String(payload.size || "").trim());
+
+        if (matchId || matchFields) {
+          var rNum = i + 1;
+          if (map.menu >= 0 && payload.menuGroup !== undefined) sheet.getRange(rNum, map.menu + 1).setValue(payload.menuGroup);
+          if (map.company >= 0) sheet.getRange(rNum, map.company + 1).setValue(payload.category || "");
+          if (map.sub >= 0) sheet.getRange(rNum, map.sub + 1).setValue(payload.itemName || "");
+          if (map.size >= 0) sheet.getRange(rNum, map.size + 1).setValue(payload.size || "");
+          if (map.dozen >= 0) sheet.getRange(rNum, map.dozen + 1).setValue(payload.dozenPrice || 0);
+          if (map.piece >= 0) sheet.getRange(rNum, map.piece + 1).setValue(payload.piecePrice || 0);
+          if (map.quality >= 0) sheet.getRange(rNum, map.quality + 1).setValue(payload.quality || "");
+          if (map.note >= 0) sheet.getRange(rNum, map.note + 1).setValue(payload.fabricNote || "");
+          if (map.image >= 0) sheet.getRange(rNum, map.image + 1).setValue(payload.imageUrl || "");
+          if (map.stock >= 0) sheet.getRange(rNum, map.stock + 1).setValue(payload.stockStatus || "available");
+          return ContentService.createTextOutput(JSON.stringify({ status: "success" })).setMimeType(ContentService.MimeType.JSON);
+        }
+      }
+    }
+
+    var newRow = new Array(Math.max(headers.length, 9)).fill("");
+    if (map.menu >= 0) newRow[map.menu] = payload.menuGroup || "";
+    if (map.company >= 0) newRow[map.company] = payload.category || "";
+    if (map.sub >= 0) newRow[map.sub] = payload.itemName || "";
+    if (map.size >= 0) newRow[map.size] = payload.size || "";
+    if (map.dozen >= 0) newRow[map.dozen] = payload.dozenPrice || 0;
+    if (map.piece >= 0) newRow[map.piece] = payload.piecePrice || 0;
+    if (map.quality >= 0) newRow[map.quality] = payload.quality || "";
+    if (map.note >= 0) newRow[map.note] = payload.fabricNote || "";
+    if (map.image >= 0) newRow[map.image] = payload.imageUrl || "";
+    if (map.stock >= 0) newRow[map.stock] = payload.stockStatus || "available";
+    if (map.id >= 0) newRow[map.id] = payload.id || "";
+    sheet.appendRow(newRow);
+
+    return ContentService.createTextOutput(JSON.stringify({ status: "success" }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.toString() }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+`;
+
+export function buildSampleCsv(): string {
+  const headers = [
+    'menu (মেনু)',
+    'item_name (কোম্পানি)',
+    'category (সাব-ক্যাটাগরি)',
+    'size (সাইজ)',
+    'dozen_price (ডজন)',
+    'piece_price (পিছ)',
+    'quality (কোয়ালিটি)',
+    'note (বিবরণ)',
+    'image (ছবি)',
+  ];
+  const rows = [
+    ['গেঞ্জি', 'মারজান', 'RN', '18/19', '260', '21.67', '', '', ''],
+    ['গেঞ্জি', 'মারজান', 'RNS', '28/30', '670', '55.83', '', '', ''],
+    ['গেঞ্জি', 'মারজান', 'TAPE', '32/34 TP', '620', '51.67', '', '', ''],
+    ['গেঞ্জি', 'মারজান', 'ARABIAN', '32/34 AR', '860', '71.67', '', '', ''],
+    ['গেঞ্জি', 'কর্নেল গোল্ড', 'RN', '18/19', '260', '21.67', '', '', ''],
+    ['গেঞ্জি', 'লন্ডন বয়', 'রং', 'ML', '1020', '85.00', '', '', ''],
+    ['গেঞ্জি', 'লন্ডন বয়', 'RN', '20/22', '372', '31.00', '', '', ''],
+    ['প্যান্ট', 'লন্ডন বয়', 'হাফ প্যান্ট', '20/22', '1560', '130.00', '', 'ডেনিম ও টুইল', ''],
+  ];
+
+  const escapeCsv = (val: string) =>
+    val.includes(',') || val.includes('"') || val.includes('\n')
+      ? `"${val.replace(/"/g, '""')}"`
+      : val;
+
+  return [headers, ...rows].map((r) => r.map(escapeCsv).join(',')).join('\n');
+}

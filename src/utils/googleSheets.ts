@@ -1,0 +1,415 @@
+import { PriceRow, SheetConfig, StockStatus } from '../types/pricelist';
+import { convertToEnDigit, roundMoney } from './searchEngine';
+
+/**
+ * Extracts Google Sheet ID & optional gid from any pasted Google Sheet link.
+ */
+export function parseGoogleSheetUrl(rawUrl: string, tabName?: string): string {
+  const url = String(rawUrl || '').trim();
+  if (!url) return '';
+
+  if (url.includes('output=csv') || url.includes('tqx=out:csv') || url.endsWith('.csv')) {
+    return url;
+  }
+
+  const idMatch = url.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (idMatch) {
+    const sheetId = idMatch[1];
+    const gidMatch = url.match(/[?#&]gid=(\d+)/);
+    const params = new URLSearchParams({ tqx: 'out:csv' });
+    if (tabName && tabName.trim()) {
+      params.set('sheet', tabName.trim());
+    } else if (gidMatch) {
+      params.set('gid', gidMatch[1]);
+    }
+    return `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?${params.toString()}`;
+  }
+
+  if (/^[a-zA-Z0-9-_]{25,}$/.test(url)) {
+    const params = new URLSearchParams({ tqx: 'out:csv' });
+    if (tabName && tabName.trim()) {
+      params.set('sheet', tabName.trim());
+    }
+    return `https://docs.google.com/spreadsheets/d/${url}/gviz/tq?${params.toString()}`;
+  }
+
+  return url;
+}
+
+/**
+ * RFC-4180 compliant CSV parser handling quotes, commas inside quotes, and CRLF.
+ */
+export function parseCsvMatrix(csvText: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < csvText.length; i++) {
+    const ch = csvText[i];
+    const next = csvText[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(cell.trim());
+        cell = '';
+      } else if (ch === '\r' && next === '\n') {
+        row.push(cell.trim());
+        if (row.some((c) => c !== '')) rows.push(row);
+        row = [];
+        cell = '';
+        i++;
+      } else if (ch === '\n' || ch === '\r') {
+        row.push(cell.trim());
+        if (row.some((c) => c !== '')) rows.push(row);
+        row = [];
+        cell = '';
+      } else {
+        cell += ch;
+      }
+    }
+  }
+
+  row.push(cell.trim());
+  if (row.some((c) => c !== '')) rows.push(row);
+  return rows;
+}
+
+function normalizeHeader(h: unknown): string {
+  return String(h ?? '')
+    .toLowerCase()
+    .replace(/[\s_\-()৳/]+/g, '')
+    .trim();
+}
+
+function normalizeStock(raw: unknown): StockStatus {
+  const s = String(raw ?? '').toLowerCase().trim();
+  if (!s) return 'available';
+  if (s.includes('out') || s.includes('শেষ') || s.includes('নেই') || s.includes('nai') || s === '0') {
+    return 'out';
+  }
+  if (s.includes('low') || s.includes('কম') || s.includes('limited')) {
+    return 'low';
+  }
+  return 'available';
+}
+
+export function extractGoogleDriveFileId(rawUrl: string): string | null {
+  const url = rawUrl.trim();
+  if (!url) return null;
+
+  const fileMatch = url.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (fileMatch) return fileMatch[1];
+
+  const lh3Match = url.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/);
+  if (lh3Match) return lh3Match[1];
+
+  const idParamMatch = url.match(/drive\.google\.com\/(?:open|uc|thumbnail)\?[^#]*\bid=([a-zA-Z0-9_-]+)/);
+  if (idParamMatch) return idParamMatch[1];
+
+  return null;
+}
+
+export function normalizeImageUrl(raw: unknown): string {
+  const url = String(raw ?? '').trim();
+  if (!url) return '';
+
+  const driveId = extractGoogleDriveFileId(url);
+  if (driveId) {
+    return `https://drive.google.com/thumbnail?id=${driveId}&sz=w800`;
+  }
+
+  if (/^(https?:\/\/|data:image\/|\/|\.\/)/i.test(url)) {
+    return url;
+  }
+
+  return '';
+}
+
+export function getImageFallbackUrls(primaryUrl: string): string[] {
+  const driveId = extractGoogleDriveFileId(primaryUrl);
+  if (!driveId) return [];
+  return [
+    `https://lh3.googleusercontent.com/d/${driveId}=w800`,
+    `https://drive.google.com/uc?export=view&id=${driveId}`,
+  ].filter((candidate) => candidate !== primaryUrl);
+}
+
+/**
+ * Supports BOTH:
+ * 1) Updated 6+ column sheet with extra Column A Menu Bar:
+ *    [menu (মেনু), item_name (কোম্পানি), category (সাব-ক্যাটাগরি), size (সাইজ), dozen_price (ডজন), piece_price (পিছ), quality?]
+ * 2) Classic 5-column Products sheet:
+ *    [item_name (কোম্পানি), category (ক্যাটাগরি), size (সাইজ), dozen_price (ডজন), piece_price (পিছ)]
+ */
+function detectColumnIndices(headerRow: string[]) {
+  const norm = headerRow.map(normalizeHeader);
+  const findCol = (candidates: string[], excludeIdx: number[] = []): number => {
+    return norm.findIndex(
+      (h, idx) => !excludeIdx.includes(idx) && candidates.some((c) => h.includes(c))
+    );
+  };
+
+  const sizeIdx = findCol(['size', 'সাইজ', 'মাপ']);
+  const menuIdx = findCol(['menu', 'maincategory', 'section', 'মেনু', 'প্রধান', 'ধরণ', 'ধরন', 'group', 'maintype']);
+  const companyIdx = findCol(['কোম্পানি', 'company', 'brand', 'itemname', 'product', 'আইটেম', 'পণ্য'], menuIdx !== -1 ? [menuIdx] : []);
+  const catIdx = findCol(['subcategory', 'sub', 'সাবক্যাটাগরি', 'সাব', 'category', 'ক্যাটাগরি', 'type'], [menuIdx, companyIdx].filter((i) => i !== -1));
+
+  let menuCol = menuIdx;
+  let outerGroupCol = companyIdx !== -1 ? companyIdx : 0;
+  let innerItemCol = catIdx !== -1 ? catIdx : 1;
+
+  // Fallback positional detection if user added an unlabeled or custom Column A before size
+  if (menuCol === -1 && sizeIdx >= 3) {
+    menuCol = 0;
+    outerGroupCol = 1;
+    innerItemCol = 2;
+  } else if (menuCol !== -1) {
+    if (companyIdx === -1) {
+      outerGroupCol = menuCol + 1;
+    }
+    if (catIdx === -1) {
+      innerItemCol = outerGroupCol + 1;
+    }
+  } else if (companyIdx !== -1 && catIdx !== -1 && companyIdx !== catIdx) {
+    outerGroupCol = companyIdx;
+    innerItemCol = catIdx;
+  }
+
+  return {
+    menuCol,
+    outerGroupCol,
+    innerItemCol,
+    quality: findCol(['quality', 'grade', 'কোয়ালিটি', 'কোয়ালিটি', 'মান']),
+    size: sizeIdx !== -1 ? sizeIdx : menuCol !== -1 ? 3 : 2,
+    dozenPrice: findCol(['dozenprice', 'dozen', 'ডজনদাম', 'ডজন', 'dojon', 'rate12']),
+    piecePrice: findCol(['pieceprice', 'piece', 'পিসদাম', 'পিছ', 'পিস', 'pice', 'pcs', 'unitprice']),
+    fabricNote: findCol(['note', 'fabric', 'details', 'description', 'নোট', 'বিবরণ', 'কাপড়']),
+    imageUrl: findCol(['image', 'img', 'photo', 'pic', 'picture', 'ছবি', 'পিকচার', 'ফটো', 'ইমেজ']),
+    stockStatus: findCol(['stock', 'status', 'স্টক', 'অবস্থা']),
+    id: findCol(['id', 'rowid', 'sku', 'কোড']),
+    updatedAt: findCol(['updated', 'date', 'তারিখ', 'আপডেট']),
+  };
+}
+
+function objectRecordsToMatrix(records: Record<string, unknown>[]): unknown[][] {
+  if (!records.length) return [];
+  const headerSet = new Set<string>();
+  for (const rec of records) {
+    if (rec && typeof rec === 'object') {
+      Object.keys(rec).forEach((k) => {
+        if (k.trim()) headerSet.add(k);
+      });
+    }
+  }
+  const headers = Array.from(headerSet);
+  if (!headers.length) return [];
+  const rows = records.map((rec) => headers.map((h) => rec?.[h] ?? ''));
+  return [headers, ...rows];
+}
+
+export function matrixToPriceRows(matrixInput: unknown[], lastUpdatedOverride = ''): PriceRow[] {
+  if (!Array.isArray(matrixInput) || matrixInput.length === 0) return [];
+
+  const matrix: unknown[][] =
+    matrixInput[0] && !Array.isArray(matrixInput[0]) && typeof matrixInput[0] === 'object'
+      ? objectRecordsToMatrix(matrixInput as Record<string, unknown>[])
+      : (matrixInput as unknown[][]);
+
+  if (!matrix.length) return [];
+
+  const firstRow = (matrix[0] || []).map((c) => String(c ?? ''));
+  const hasHeader = firstRow.some((cell) => {
+    const h = normalizeHeader(cell);
+    return (
+      h.includes('menu') ||
+      h.includes('মেনু') ||
+      h.includes('item') ||
+      h.includes('category') ||
+      h.includes('quality') ||
+      h.includes('size') ||
+      h.includes('dozen') ||
+      h.includes('piece') ||
+      h.includes('image') ||
+      h.includes('photo') ||
+      h.includes('picture') ||
+      h.includes('ছবি') ||
+      h.includes('কোম্পানি') ||
+      h.includes('ক্যাটাগরি') ||
+      h.includes('ডজন') ||
+      h.includes('পিছ') ||
+      h.includes('পিস') ||
+      h.includes('সাইজ')
+    );
+  });
+
+  const colMap = hasHeader
+    ? detectColumnIndices(firstRow)
+    : {
+        menuCol: -1,
+        outerGroupCol: 0,
+        innerItemCol: 1,
+        quality: -1,
+        size: 2,
+        dozenPrice: 3,
+        piecePrice: 4,
+        fabricNote: 5,
+        imageUrl: 6,
+        stockStatus: 7,
+        id: 8,
+        updatedAt: 9,
+      };
+
+  const dataRows = hasHeader ? matrix.slice(1) : matrix;
+  const parsed: PriceRow[] = [];
+
+  dataRows.forEach((rawRow, idx) => {
+    const get = (colIdx: number) =>
+      colIdx >= 0 ? String(rawRow?.[colIdx] ?? '').trim() : '';
+
+    const menuGroup = get(colMap.menuCol);
+    const category = get(colMap.outerGroupCol) || 'সাধারণ আইটেম';
+    const itemName = get(colMap.innerItemCol) || category;
+    const quality = get(colMap.quality);
+    const size = convertToEnDigit(get(colMap.size)) || 'ফ্রি সাইজ';
+
+    if (!category && !itemName) return;
+
+    let dozenPrice = roundMoney(colMap.dozenPrice >= 0 ? rawRow?.[colMap.dozenPrice] : 0);
+    let piecePrice = roundMoney(colMap.piecePrice >= 0 ? rawRow?.[colMap.piecePrice] : 0);
+
+    if (dozenPrice > 0 && piecePrice <= 0) {
+      piecePrice = Math.round((dozenPrice / 12) * 100) / 100;
+    } else if (piecePrice > 0 && dozenPrice <= 0) {
+      dozenPrice = Math.round(piecePrice * 12 * 100) / 100;
+    }
+
+    if (dozenPrice <= 0 && piecePrice <= 0) return;
+
+    const fabricNote = get(colMap.fabricNote);
+    const imageUrl = normalizeImageUrl(get(colMap.imageUrl));
+    const stockStatus = normalizeStock(get(colMap.stockStatus));
+    const id = get(colMap.id) || `ROW-${idx + 2}-${category.slice(0, 6)}-${size}`;
+    const updatedAt = get(colMap.updatedAt) || lastUpdatedOverride || '';
+
+    parsed.push({
+      id,
+      menuGroup,
+      category,
+      itemName,
+      quality,
+      size,
+      dozenPrice,
+      piecePrice,
+      fabricNote,
+      imageUrl,
+      stockStatus,
+      updatedAt,
+    });
+  });
+
+  return parsed;
+}
+
+function assertHttpUrl(rawUrl: string, fieldLabel: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new Error(`${fieldLabel} দেওয়া হয়নি।`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`${fieldLabel} সঠিক নয়।`);
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(`শুধুমাত্র নিরাপদ http/https ${fieldLabel} ব্যবহার করা যাবে।`);
+  }
+  return parsed.toString();
+}
+
+export async function fetchFromGoogleSheet(config: SheetConfig): Promise<PriceRow[]> {
+  if (config.mode === 'apps_script') {
+    const scriptUrl = assertHttpUrl(config.appsScriptUrl, 'Apps Script Web App URL');
+    const separator = scriptUrl.includes('?') ? '&' : '?';
+    const res = await fetch(`${scriptUrl}${separator}t=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      redirect: 'follow',
+    });
+    if (!res.ok) {
+      throw new Error('Apps Script সার্ভার থেকে ডাটা পাওয়া যায়নি।');
+    }
+    const payload = await res.json();
+    const rawList = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload?.data)
+        ? payload.data
+        : null;
+    if (!rawList) {
+      throw new Error(payload?.message || 'Apps Script থেকে সঠিক ফরম্যাটে ডাটা আসেনি।');
+    }
+    const lastUpdated = typeof payload?.lastUpdated === 'string' ? payload.lastUpdated : '';
+    const rows = matrixToPriceRows(rawList, lastUpdated);
+    if (!rows.length) {
+      throw new Error('গুগল শিটে কোনো বৈধ মূল্য তালিকা পাওয়া যায়নি।');
+    }
+    return rows;
+  }
+
+  if (config.mode === 'sheet_csv') {
+    const rawCsvUrl = parseGoogleSheetUrl(config.sheetUrl, config.sheetTabName);
+    const csvUrl = assertHttpUrl(rawCsvUrl, 'গুগল শিটের লিংক');
+    const separator = csvUrl.includes('?') ? '&' : '?';
+    const res = await fetch(`${csvUrl}${separator}_t=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      redirect: 'follow',
+    });
+    if (!res.ok) {
+      throw new Error('গুগল শিট থেকে CSV লোড করা যায়নি। শিটটি "Anyone with the link can view" করা আছে কিনা দেখুন।');
+    }
+    const text = await res.text();
+    if (text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
+      throw new Error('গুগল শিটটি প্রাইভেট অবস্থায় আছে। শিট Share সেটিংস থেকে "Anyone with the link (Viewer)" চালু করুন।');
+    }
+    const matrix = parseCsvMatrix(text);
+    const rows = matrixToPriceRows(matrix);
+    if (!rows.length) {
+      throw new Error('শিটে কোনো আইটেম পাওয়া যায়নি। কলামের নামগুলো সঠিক কিনা দেখুন।');
+    }
+    return rows;
+  }
+
+  return [];
+}
+
+export async function mutateAppsScriptRow(
+  appsScriptUrl: string,
+  action: 'addPrice' | 'editPrice' | 'deletePrice',
+  rowData: Partial<PriceRow> & { id: string }
+): Promise<void> {
+  const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
+  const separator = url.includes('?') ? '&' : '?';
+  const res = await fetch(`${url}${separator}action=${encodeURIComponent(action)}&t=${Date.now()}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action, ...rowData }),
+    cache: 'no-store',
+  });
+  const result = await res.json().catch(() => ({}));
+  if (!res.ok || (result.status !== 'success' && result.status !== 'duplicate')) {
+    throw new Error(result.message || 'গুগল শিটে আপডেট করা যায়নি।');
+  }
+}
