@@ -398,7 +398,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   return (
     <section className="space-y-5">
       {/* Top Security & Auto-Lock Status Bar */}
-      <div className="bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900/70 rounded-2xl p-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-2.5">
+      <div className="animate-fade-up bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900/70 rounded-2xl p-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-start gap-2.5">
           <ShieldCheck className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
           <div>
@@ -414,7 +414,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         <button
           type="button"
           onClick={onLockSettings}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-100 hover:bg-rose-50 dark:hover:bg-zinc-700 text-xs font-bold transition-colors shadow-2xs"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-100 hover:bg-rose-50 dark:hover:bg-zinc-700 active:scale-95 text-xs font-bold transition-all shadow-2xs"
         >
           <Lock className="w-3.5 h-3.5 text-rose-600" />
           লক ও বের হন
@@ -422,7 +422,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       </div>
 
       {/* Quick App Install (PWA) & New User Setup Guide Card */}
-      <div className="bg-white dark:bg-[#262626] p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs space-y-3">
+      <div className="animate-fade-up bg-white dark:bg-[#262626] p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
             <Smartphone className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
@@ -474,7 +474,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         </div>
 
         {showManualInstallHelp && !isInstalled && (
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900/70 border border-slate-200 dark:border-zinc-700 text-xs text-slate-700 dark:text-zinc-200 leading-relaxed">
+          <div className="animate-fade-up p-3 rounded-xl bg-slate-50 dark:bg-zinc-900/70 border border-slate-200 dark:border-zinc-700 text-xs text-slate-700 dark:text-zinc-200 leading-relaxed">
             {isIOS ? (
               <p>
                 <strong>iPhone / iPad-এ ইনস্টল:</strong> নিচের ব্রাউজারের{' '}
@@ -526,7 +526,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         </button>
 
         {openPriceEditor && (
-          <div className="px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4">
+          <div className="animate-fade-up px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4">
             {config.mode === 'sheet_csv' && (
               <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-[11px] sm:text-xs text-amber-800 dark:text-amber-200">
                 বর্তমানে CSV রিড-অনলি মোড চলছে — এখানে পরিবর্তন করলে ডিভাইসে দেখাবে; সরাসরি গুগল শিটে সেভ করতে নিচে <strong>Apps Script URL</strong> চালু করুন।
@@ -732,7 +732,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         {openAddProduct && (
           <form
             onSubmit={handleAddNewSubmit}
-            className="px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4"
+            className="animate-fade-up px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4"
           >
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -942,7 +942,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         </button>
 
         {openAppInfo && (
-          <div className="px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-5">
+          <div className="animate-fade-up px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-5">
 
         {/* Shop Info Form */}
         <form onSubmit={handleSaveConfigSubmit} className="space-y-3">
@@ -1208,7 +1208,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         {openSheetConnection && (
           <form
             onSubmit={handleSaveConfigSubmit}
-            className="px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4"
+            className="animate-fade-up px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4"
           >
             {lastError && (
               <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs sm:text-sm text-red-700 dark:text-red-300">

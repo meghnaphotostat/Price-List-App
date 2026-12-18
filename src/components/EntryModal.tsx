@@ -121,7 +121,7 @@ export const EntryModal: React.FC<EntryModalProps> = ({
       aria-modal="true"
       aria-labelledby="entry-modal-title"
     >
-      <div className="bg-white dark:bg-[#262626] w-full max-w-md rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-zinc-700 max-h-[92vh] overflow-y-auto">
+      <div className="animate-modal-pop bg-white dark:bg-[#262626] w-full max-w-md rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-zinc-700 max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-200 dark:border-zinc-700">
           <h2 id="entry-modal-title" className="text-lg font-bold text-rose-600">
             {editingRow ? 'মূল্য আপডেট করুন' : 'নতুন আইটেম ও দাম যোগ'}

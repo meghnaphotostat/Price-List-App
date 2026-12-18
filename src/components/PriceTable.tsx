@@ -293,7 +293,7 @@ export const PriceTable: React.FC<PriceTableProps> = ({
               <article
                 key={table.key}
                 aria-label={`${table.productName} ${table.subCategory}`}
-                className="bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 overflow-hidden"
+                className="animate-fade-up bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 overflow-hidden"
               >
                 <ProductImage
                   src={table.imageUrl}
@@ -349,7 +349,7 @@ export const PriceTable: React.FC<PriceTableProps> = ({
               <section
                 key={table.key}
                 aria-label={`${table.productName} ${table.subCategory}`}
-                className="bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 overflow-hidden"
+                className="animate-fade-up bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 overflow-hidden"
               >
                 <div className="px-3.5 py-2 bg-rose-600 dark:bg-rose-700 text-white border-b border-rose-700/40 dark:border-rose-800">
                   <div className="flex items-baseline justify-between gap-2">
@@ -393,7 +393,7 @@ export const PriceTable: React.FC<PriceTableProps> = ({
           onClick={() => setZoomedImage(null)}
         >
           <div
-            className="relative max-w-2xl w-full bg-white dark:bg-[#222222] rounded-2xl overflow-hidden shadow-2xl border border-slate-700"
+            className="animate-modal-pop relative max-w-2xl w-full bg-white dark:bg-[#222222] rounded-2xl overflow-hidden shadow-2xl border border-slate-700"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-2.5 bg-rose-600 text-white flex items-center justify-between gap-2">

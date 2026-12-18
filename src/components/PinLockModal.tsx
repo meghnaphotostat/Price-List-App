@@ -118,7 +118,7 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
       aria-modal="true"
       aria-labelledby="pin-modal-title"
     >
-      <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#262626] p-5 shadow-2xl border border-slate-200 dark:border-zinc-700">
+      <div className="animate-modal-pop w-full max-w-sm rounded-2xl bg-white dark:bg-[#262626] p-5 shadow-2xl border border-slate-200 dark:border-zinc-700">
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
@@ -201,14 +201,14 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 text-sm font-bold hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors"
+              className="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 text-sm font-bold hover:bg-slate-200 dark:hover:bg-zinc-700 active:scale-[0.98] transition-all"
             >
               বাতিল
             </button>
             <button
               type="submit"
               disabled={cooldownLeft > 0}
-              className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold transition-colors disabled:opacity-50"
+              className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold active:scale-[0.98] transition-all disabled:opacity-50"
             >
               আনলক করুন
             </button>

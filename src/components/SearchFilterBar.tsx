@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Mic, Search, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUp, Mic, Search, Sparkles, X } from 'lucide-react';
 import { PriceRow } from '../types/pricelist';
 import {
   getSimilarSuggestions,
@@ -61,6 +61,20 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
   const [voiceState, setVoiceState] = useState<'idle' | 'listening' | 'error'>('idle');
   const [voiceMsg, setVoiceMsg] = useState('');
   const [voiceAlts, setVoiceAlts] = useState<string[]>([]);
+  const [isScrolled, setIsScrolled] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setIsScrolled(window.scrollY > 64);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const handleScrollToTop = () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const similarSuggestions = useMemo(() => {
     if (!query.trim()) return [];
@@ -167,11 +181,31 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
     }
   };
 
+  const inputRightPadding =
+    query && isScrolled
+      ? 'pr-32'
+      : isScrolled
+        ? 'pr-24'
+        : query
+          ? 'pr-22'
+          : 'pr-13';
+
   return (
-    <section aria-label="সার্চ" className="space-y-2">
-      {/* Auto Bilingual Search + Voice Bar (Bangla, English & Banglish automatically) */}
-      <div className="relative">
-        <Search className="w-4 h-4 text-slate-400 dark:text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+    <section
+      aria-label="সার্চ"
+      className={`sticky top-[66px] sm:top-[72px] z-30 space-y-2 transition-all duration-300 ease-out ${
+        isScrolled ? 'pt-0.5' : ''
+      }`}
+    >
+      {/* Crisp Full-Opacity Floating Search + Voice + Scroll-to-Top Up Arrow */}
+      <div
+        className={`relative rounded-xl transition-all duration-300 ease-out ${
+          isScrolled
+            ? 'animate-search-float shadow-lg shadow-slate-900/12 dark:shadow-black/50 ring-1 ring-rose-500/20 dark:ring-rose-400/20'
+            : ''
+        }`}
+      >
+        <Search className="w-4 h-4 text-slate-400 dark:text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors" />
         <input
           ref={inputRef}
           type="text"
@@ -182,27 +216,15 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
           }}
           placeholder="যেকোনো ভাষায় খুঁজুন: লন্ডন, cornel, মারজান, ট্রাউজার, 24..."
           aria-label="মূল্য তালিকা সার্চ"
-          className={`w-full pl-10 ${
-            query ? 'pr-24' : 'pr-14'
-          } py-3 text-sm sm:text-base rounded-xl bg-white dark:bg-[#262626] border border-slate-200 dark:border-zinc-700 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 transition-shadow shadow-xs ${
+          className={`w-full pl-10 ${inputRightPadding} py-3 text-sm sm:text-base rounded-xl border bg-white dark:bg-[#262626] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 transition-all duration-200 ${
+            isScrolled
+              ? 'border-slate-300 dark:border-zinc-600'
+              : 'border-slate-200 dark:border-zinc-700 shadow-xs'
+          } ${
             voiceState === 'listening' ? 'ring-2 ring-rose-500 border-rose-500' : ''
           }`}
         />
         <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
-          <button
-            type="button"
-            onClick={handleVoiceSearch}
-            title="ভয়েস সার্চ"
-            aria-label="ভয়েস সার্চ"
-            className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors ${
-              voiceState === 'listening'
-                ? 'bg-rose-600 text-white'
-                : 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50'
-            }`}
-          >
-            <Mic className="w-4 h-4" />
-          </button>
-
           {query && (
             <button
               type="button"
@@ -213,9 +235,35 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
               }}
               title="সার্চ মুছুন"
               aria-label="সার্চ মুছুন"
-              className="w-8 h-8 rounded-lg flex items-center justify-center bg-slate-100 dark:bg-zinc-700 text-slate-600 dark:text-zinc-200 hover:bg-slate-200 dark:hover:bg-zinc-600 transition-colors"
+              className="w-8 h-8 rounded-lg flex items-center justify-center bg-slate-100 dark:bg-zinc-700 text-slate-600 dark:text-zinc-200 hover:bg-slate-200 dark:hover:bg-zinc-600 active:scale-90 transition-all duration-150"
             >
               <X className="w-4 h-4" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleVoiceSearch}
+            title="ভয়েস সার্চ"
+            aria-label="ভয়েস সার্চ"
+            className={`w-9 h-9 rounded-lg flex items-center justify-center active:scale-90 transition-all duration-200 ${
+              voiceState === 'listening'
+                ? 'bg-rose-600 text-white animate-pulse'
+                : 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50'
+            }`}
+          >
+            <Mic className="w-4 h-4" />
+          </button>
+
+          {isScrolled && (
+            <button
+              type="button"
+              onClick={handleScrollToTop}
+              title="একদম উপরে যান"
+              aria-label="একদম উপরে যান"
+              className="animate-modal-pop w-9 h-9 rounded-lg flex items-center justify-center bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-rose-600 dark:hover:bg-rose-500 dark:hover:text-white active:scale-90 transition-all duration-200 shadow-xs"
+            >
+              <ArrowUp className="w-4 h-4" />
             </button>
           )}
         </div>
@@ -224,7 +272,7 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
       {voiceState !== 'idle' && voiceMsg && (
         <div
           aria-live="polite"
-          className={`text-xs font-medium px-1 ${
+          className={`animate-fade-up text-xs font-medium px-1 ${
             voiceState === 'error' ? 'text-red-600 dark:text-red-400' : 'text-rose-600 dark:text-rose-400'
           }`}
         >
@@ -234,7 +282,7 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
 
       {/* Smart Similar & Related Suggestions shown alongside active search / voice search */}
       {query.trim().length > 0 && (similarSuggestions.length > 0 || voiceAlts.length > 0) && (
-        <div className="bg-white dark:bg-[#242424] rounded-xl border border-slate-200/90 dark:border-zinc-800 px-3 py-2 space-y-1.5 shadow-2xs">
+        <div className="animate-fade-up bg-white/95 dark:bg-[#242424]/95 backdrop-blur-md rounded-xl border border-slate-200/90 dark:border-zinc-800 px-3 py-2 space-y-1.5 shadow-md">
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500 dark:text-zinc-400">
             <Sparkles className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
             <span>সম্পর্কিত ও কাছাকাছি সাজেশন:</span>

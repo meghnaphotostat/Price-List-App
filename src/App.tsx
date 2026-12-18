@@ -10,6 +10,7 @@ import { PriceTable } from './components/PriceTable';
 import { SearchFilterBar } from './components/SearchFilterBar';
 import { SetupGuideModal } from './components/SetupGuideModal';
 import { SheetSetupView } from './components/SheetSetupView';
+import './hooks/usePWAInstall';
 import { DEFAULT_PRICE_ROWS } from './data/defaultItems';
 import {
   ActiveTab,
@@ -759,7 +760,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="no-print fixed top-16 right-3 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-semibold shadow-lg"
+          className="no-print animate-toast-in fixed top-16 right-3 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-semibold shadow-lg"
         >
           {toastMsg}
         </div>
@@ -767,7 +768,7 @@ export default function App() {
 
       <main className="max-w-6xl mx-auto px-2.5 sm:px-5 pt-3 space-y-3">
         {!isOnline && (
-          <div className="no-print flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200">
+          <div className="no-print animate-fade-up flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200">
             <span className="inline-flex items-center gap-2 font-semibold">
               <WifiOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               অফলাইন মোড — সংরক্ষিত সব ডাটা দেখানো হচ্ছে। অনলাইনে এলে গুগল শিট থেকে অটো আপডেট হবে।
@@ -783,7 +784,7 @@ export default function App() {
         {activeTab === 'pricelist' && (
           <>
             {config.mode === 'demo' && (
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#262626] border border-slate-200 dark:border-zinc-800 text-xs">
+              <div className="animate-fade-up flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#262626] border border-slate-200 dark:border-zinc-800 text-xs">
                 <span className="text-slate-600 dark:text-zinc-300">
                   এখন স্যাম্পল ডাটা চলছে — গুগল শিটের লাইভ দাম দেখতে মেনু → সেটিংস ব্যবহার করুন।
                 </span>
@@ -817,13 +818,13 @@ export default function App() {
             />
 
             {isSimilarFallback && (
-              <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/60 text-xs font-semibold text-amber-800 dark:text-amber-200">
+              <div className="animate-fade-up px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/60 text-xs font-semibold text-amber-800 dark:text-amber-200">
                 হুবহু মিল না থাকায় কাছাকাছি ও সিমিলার টেবিল দেখানো হচ্ছে
               </div>
             )}
 
             {filteredRows.length === 0 ? (
-              <div className="bg-white dark:bg-[#262626] rounded-2xl border border-slate-200 dark:border-zinc-800 p-10 text-center space-y-2.5">
+              <div className="animate-fade-up bg-white dark:bg-[#262626] rounded-2xl border border-slate-200 dark:border-zinc-800 p-10 text-center space-y-2.5">
                 <SearchX className="w-10 h-10 text-slate-300 dark:text-zinc-600 mx-auto" />
                 <p className="text-base font-bold text-slate-800 dark:text-zinc-200">
                   কোনো আইটেম পাওয়া যায়নি

@@ -43,7 +43,7 @@ export const SetupGuideModal: React.FC<SetupGuideModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[90vh] bg-white dark:bg-[#222222] rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden"
+        className="animate-modal-pop w-full max-w-2xl max-h-[90vh] bg-white dark:bg-[#222222] rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}

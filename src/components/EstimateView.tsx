@@ -148,7 +148,7 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
   }, [lines, config, todayBn, totalPieces, netTotal]);
 
   return (
-    <section className="space-y-3">
+    <section className="animate-fade-up space-y-3">
       {lines.length === 0 ? (
         <div className="bg-white dark:bg-[#242424] p-8 sm:p-10 rounded-2xl border border-slate-200 dark:border-zinc-800 text-center space-y-2.5 shadow-xs">
           <ShoppingBag className="w-10 h-10 text-rose-300 dark:text-zinc-600 mx-auto" />

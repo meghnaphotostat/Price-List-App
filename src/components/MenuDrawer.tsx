@@ -107,7 +107,7 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
       onClick={onClose}
     >
       <aside
-        className="w-full max-w-xs sm:max-w-sm h-full bg-white dark:bg-[#1f1f1f] shadow-2xl border-l border-slate-200 dark:border-zinc-800 flex flex-col"
+        className="animate-drawer-in w-full max-w-xs sm:max-w-sm h-full bg-white dark:bg-[#1f1f1f] shadow-2xl border-l border-slate-200 dark:border-zinc-800 flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
@@ -180,7 +180,7 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                       </button>
 
                       {isExpanded && (
-                        <div className="border-t border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-[#242424] divide-y divide-slate-100 dark:divide-zinc-800">
+                        <div className="animate-fade-up border-t border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-[#242424] divide-y divide-slate-100 dark:divide-zinc-800">
                           <button
                             type="button"
                             onClick={() => handlePickMenu(menu)}

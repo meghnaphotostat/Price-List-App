@@ -62,14 +62,14 @@ export const BottomNav: React.FC<BottomNavProps> = ({
             type="button"
             onClick={item.onClick}
             aria-current={item.active ? 'page' : undefined}
-            className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors whitespace-nowrap ${
+            className={`relative flex flex-col items-center justify-center gap-0.5 transition-all duration-150 active:scale-95 whitespace-nowrap ${
               item.active
                 ? 'text-rose-600 dark:text-rose-400 font-bold'
                 : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200 font-medium'
             }`}
           >
             {item.active && (
-              <span className="absolute top-0 w-9 h-0.5 rounded-full bg-rose-600 dark:bg-rose-400" />
+              <span className="animate-fade-up absolute top-0 w-9 h-0.5 rounded-full bg-rose-600 dark:bg-rose-400" />
             )}
             <div className="relative">
               {item.icon}
