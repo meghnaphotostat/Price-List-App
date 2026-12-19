@@ -379,11 +379,14 @@ export function toPhoneticSkeleton(raw: string): string {
   return latinized
     .replace(/ph/g, 'f')
     .replace(/bh/g, 'v')
+    .replace(/x/g, 'ks')
     .replace(/sh|ch/g, 's')
     .replace(/th/g, 't')
     .replace(/dh/g, 'd')
     .replace(/gh/g, 'g')
     .replace(/kh/g, 'k')
+    .replace(/zh/g, 'j')
+    .replace(/jh/g, 'j')
     .replace(/ce|ci|cy/g, 's')
     .replace(/[cq]/g, 'k')
     .replace(/z/g, 'j')
@@ -398,8 +401,98 @@ export function toPhoneticSkeleton(raw: string): string {
     .trim();
 }
 
+/**
+ * Pronunciation-first Banglish key that aligns spoken/typed vowels across Bangla & English.
+ * Example: "আনাস", "আনেস", "এনাস", "anas", "anes", "anis", "anash", "anesh", "onas", "enas" -> "ans"
+ */
+export function toPronunciationKey(raw: string): string {
+  const clean = convertToEnDigit(raw)
+    .normalize('NFKC')
+    .toLowerCase()
+    .trim()
+    .replace(/['’`]s\b/g, '')
+    .replace(/ক্ষ/g, 'খ')
+    .replace(/জ্ঞ/g, 'গ')
+    .replace(/্যা/g, 'া')
+    .replace(/্য/g, '');
+
+  if (!clean) return '';
+
+  let latinized = '';
+  for (const ch of clean) {
+    if (BN_CHAR_PHONETIC[ch] !== undefined) {
+      latinized += BN_CHAR_PHONETIC[ch];
+    } else if (/[a-z0-9]/.test(ch)) {
+      latinized += ch;
+    } else {
+      latinized += ' ';
+    }
+  }
+
+  return latinized
+    .replace(/ph/g, 'f')
+    .replace(/bh/g, 'v')
+    .replace(/x/g, 'ks')
+    .replace(/sh|ch|sch/g, 's')
+    .replace(/th/g, 't')
+    .replace(/dh/g, 'd')
+    .replace(/gh/g, 'g')
+    .replace(/kh/g, 'k')
+    .replace(/zh|jh/g, 'j')
+    .replace(/ce|ci|cy/g, 's')
+    .replace(/[cq]/g, 'k')
+    .replace(/z/g, 'j')
+    .replace(/w/g, 'v')
+    .replace(/([a-z])\1+/g, '$1')
+    .replace(/\b([a-z]+)\b/g, (word) => {
+      if (word.length <= 2) return word;
+      // Drop silent trailing 'h' after a vowel (e.g., salah -> sala, anasah -> anasa)
+      let w = word.replace(/([aeiou])h$/i, '$1');
+      // Fold initial vowel class so anas / enas / onas / inas / আনাস / এনাস align cleanly
+      const head = /^[aeiouy]/.test(w[0]) ? 'a' : w[0];
+      const tail = w.slice(1).replace(/[aeiouy]/g, '');
+      const key = (head + tail).replace(/([a-z])\1+/g, '$1');
+      return key.length >= 2 ? key : w;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Secondary soft consonant equivalence for Bangla/Banglish pronunciation drift:
+ * handles v<->b (vai/bai), z/j<->s (marzan/marsan, trouser/traujar), f<->p.
+ */
+function toSoftConsonantKey(key: string): string {
+  return key.replace(/v/g, 'b').replace(/j/g, 's').replace(/f/g, 'p').replace(/([a-z])\1+/g, '$1');
+}
+
+/**
+ * Vowel-class normalized Banglish prefix key so partial typing like "ane", "ena", "ona", "morj"
+ * matches "anas" ("আনাস") or "marjan" ("মারজান") immediately before the user finishes typing.
+ */
+function toBanglishVowelFold(raw: string): string {
+  return toReadableLatin(raw)
+    .replace(/\s+/g, '')
+    .replace(/ph/g, 'f')
+    .replace(/bh/g, 'v')
+    .replace(/sh|ch/g, 's')
+    .replace(/th/g, 't')
+    .replace(/dh/g, 'd')
+    .replace(/gh/g, 'g')
+    .replace(/kh/g, 'k')
+    .replace(/zh|jh/g, 'j')
+    .replace(/[cq]/g, 'k')
+    .replace(/z/g, 'j')
+    .replace(/w/g, 'v')
+    .replace(/[eo]/g, 'a')
+    .replace(/u/g, 'a')
+    .replace(/y/g, 'i')
+    .replace(/([a-z])\1+/g, '$1');
+}
+
 export function normalizeSearch(str: string | number | null | undefined): string {
   let text = convertToEnDigit(String(str ?? '').normalize('NFKC').toLowerCase().trim())
+    .replace(/['’`]s\b/g, '')
     .replace(/[ী]/g, 'ি')
     .replace(/[ূ]/g, 'ু')
     .replace(/[ৈ]/g, 'ে')
@@ -410,7 +503,7 @@ export function normalizeSearch(str: string | number | null | undefined): string
     .replace(/ৎ/g, 'ত')
     .replace(/ঙ/g, 'ং')
     .replace(/ঃ|ঁ|়/g, '')
-    .replace(/[৳,.\-_/\\()[\]+&|·]/g, ' ')
+    .replace(/[৳,.\-_/\\()[\]+&|·।?!;:'"“”‘’]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -527,10 +620,20 @@ interface PreparedRow {
   haystackWordSet: Set<string>;
   haystackLooseWords: string[];
   haystackLatinWords: string[];
+  haystackDirectLatinWords: string[];
+  haystackLatinSet: Set<string>;
+  haystackFoldWords: string[];
   haystackPhoneticWords: string[];
   haystackPhoneticSet: Set<string>;
+  haystackPronKeys: string[];
+  haystackPronKeySet: Set<string>;
+  haystackSoftPronKeys: string[];
+  haystackSoftPronKeySet: Set<string>;
   nameNorm: string;
+  namePronKeySet: Set<string>;
 }
+
+const preparedRowCache = new WeakMap<PriceRow, { sig: string; prepared: PreparedRow }>();
 
 export function buildRowSearchBlob(row: PriceRow): string {
   return [
@@ -551,6 +654,9 @@ export function buildRowSearchBlob(row: PriceRow): string {
 
 function prepareRowForSearch(row: PriceRow): PreparedRow {
   const blob = buildRowSearchBlob(row);
+  const cached = preparedRowCache.get(row);
+  if (cached && cached.sig === blob) return cached.prepared;
+
   const haystackNorm = normalizeSearch(blob);
   const haystackCompact = haystackNorm.replace(/\s+/g, '');
   const haystackWords = haystackNorm.split(' ').filter(Boolean);
@@ -558,10 +664,17 @@ function prepareRowForSearch(row: PriceRow): PreparedRow {
   const haystackLooseWords = haystackWords.map((w) => normalizeSearchLoose(w)).filter(Boolean);
 
   const latinWordsRaw = toReadableLatin(blob).split(' ').filter(Boolean);
+  const haystackDirectLatinSet = new Set<string>();
   const haystackLatinSet = new Set<string>();
+  const haystackFoldSet = new Set<string>();
   for (const lw of latinWordsRaw) {
+    const lwNorm = lw.replace(/^c/g, 'k').replace(/[cq]/g, 'k').replace(/z/g, 'j');
+    haystackDirectLatinSet.add(lw);
+    haystackDirectLatinSet.add(lwNorm);
     haystackLatinSet.add(lw);
-    haystackLatinSet.add(lw.replace(/^c/g, 'k').replace(/[cq]/g, 'k').replace(/z/g, 'j'));
+    haystackLatinSet.add(lwNorm);
+    const f = toBanglishVowelFold(lw);
+    if (f) haystackFoldSet.add(f);
   }
 
   // Index known synonym words for words present in this row so English/Bangla prefixes (e.g. "tro" -> ট্রাউজার) match on every keystroke
@@ -571,29 +684,55 @@ function prepareRowForSearch(row: PriceRow): PreparedRow {
       for (const term of group.compactSet) {
         if (/^[a-z0-9]+$/.test(term) && term.length >= 3) {
           haystackLatinSet.add(term);
+          const f = toBanglishVowelFold(term);
+          if (f) haystackFoldSet.add(f);
         }
       }
     }
   }
 
+  const haystackDirectLatinWords = Array.from(haystackDirectLatinSet);
   const haystackLatinWords = Array.from(haystackLatinSet);
+  const haystackFoldWords = Array.from(haystackFoldSet);
 
   const phoneticAll = toPhoneticSkeleton(blob);
   const haystackPhoneticWords = phoneticAll.split(' ').filter(Boolean);
   const haystackPhoneticSet = new Set(haystackPhoneticWords);
-  const nameNorm = normalizeSearch(`${row.menuGroup} ${row.category} ${row.itemName}`);
 
-  return {
+  const pronAll = toPronunciationKey(blob);
+  const haystackPronKeys = Array.from(new Set(pronAll.split(' ').filter(Boolean)));
+  const haystackPronKeySet = new Set(haystackPronKeys);
+
+  const haystackSoftPronKeys = Array.from(
+    new Set(haystackPronKeys.map((k) => toSoftConsonantKey(k)).filter((k) => k.length >= 3))
+  );
+  const haystackSoftPronKeySet = new Set(haystackSoftPronKeys);
+
+  const nameBlob = `${row.menuGroup} ${row.category} ${row.itemName}`;
+  const nameNorm = normalizeSearch(nameBlob);
+  const namePronKeySet = new Set(toPronunciationKey(nameBlob).split(' ').filter(Boolean));
+
+  const prepared: PreparedRow = {
     haystackNorm,
     haystackCompact,
     haystackWords,
     haystackWordSet,
     haystackLooseWords,
     haystackLatinWords,
+    haystackDirectLatinWords,
+    haystackLatinSet,
+    haystackFoldWords,
     haystackPhoneticWords,
     haystackPhoneticSet,
+    haystackPronKeys,
+    haystackPronKeySet,
+    haystackSoftPronKeys,
+    haystackSoftPronKeySet,
     nameNorm,
+    namePronKeySet,
   };
+  preparedRowCache.set(row, { sig: blob, prepared });
+  return prepared;
 }
 
 function scoreVariantAgainstPrepared(
@@ -624,6 +763,7 @@ function scoreVariantAgainstPrepared(
     .replace(/\s+/g, '')
     .replace(/[cq]/g, 'k')
     .replace(/z/g, 'j');
+  const vFold = toBanglishVowelFold(variant);
 
   if (vCompact.length <= 2) {
     if (!isPrimaryUserToken) {
@@ -635,31 +775,58 @@ function scoreVariantAgainstPrepared(
     if (vLatin && p.haystackLatinWords.some((lw) => lw.startsWith(vLatin))) {
       return vLatin.length === 2 ? 0.91 : 0.83;
     }
+    if (vFold.length === 2 && p.haystackFoldWords.some((fw) => fw.startsWith(vFold))) {
+      return 0.88;
+    }
     return 0;
   }
 
-  // 4. Direct phrase/word prefix or substring match (variant length >= 3)
+  // 4. Exact readable Banglish match (e.g. "anas" === toReadableLatin("আনাস"))
+  if (vLatin.length >= 3 && p.haystackLatinSet.has(vLatin)) {
+    return 0.97;
+  }
+
+  // 5. Direct phrase/word prefix or substring match (variant length >= 3)
   if (p.haystackWords.some((w) => w.startsWith(vCompact))) {
     return 0.96;
   }
-  if (vLatin.length >= 2 && p.haystackLatinWords.some((lw) => lw.startsWith(vLatin))) {
-    return 0.93;
-  }
   if (variant.includes(' ') && p.haystackNorm.includes(variant)) {
     return 0.95;
+  }
+  if (vLatin.length >= 2 && p.haystackLatinWords.some((lw) => lw.startsWith(vLatin))) {
+    return 0.93;
   }
   if (vCompact.length >= 4 && p.haystackCompact.includes(vCompact)) {
     return 0.92;
   }
 
-  // 5. Vowel-stripped Bengali loose word match (e.g. মারজান vs মর্জান)
+  // 6. Cross-script Pronunciation Key match (e.g. anas / anes / anis / enas / onas <-> আনাস)
+  const vPron = toPronunciationKey(variant).replace(/\s+/g, '');
+  if (vPron.length >= 3) {
+    if (p.haystackPronKeySet.has(vPron)) return 0.95;
+    if (
+      p.haystackPronKeys.some(
+        (pk) => pk.startsWith(vPron) || (pk.length >= 4 && vPron.startsWith(pk))
+      )
+    ) {
+      return 0.88;
+    }
+  }
+
+  // 7. Vowel-folded Banglish match/prefix (e.g., "ane" -> "ana", "morj" -> "marj")
+  if (vFold.length >= 3) {
+    if (p.haystackFoldWords.some((fw) => fw === vFold)) return 0.93;
+    if (isPrimaryUserToken && p.haystackFoldWords.some((fw) => fw.startsWith(vFold))) return 0.89;
+  }
+
+  // 8. Vowel-stripped Bengali loose word match (e.g. মারজান vs মর্জান)
   const vLoose = normalizeSearchLoose(variant);
   if (vLoose.length >= 2) {
     if (p.haystackLooseWords.some((w) => w === vLoose)) return 0.91;
     if (isPrimaryUserToken && p.haystackLooseWords.some((w) => w.startsWith(vLoose))) return 0.87;
   }
 
-  // 6. Cross-script phonetic skeleton match (e.g., cornell/konel <-> কর্নেল, london <-> লন্ডন)
+  // 9. Cross-script phonetic skeleton match (e.g., cornell/konel <-> কর্নেল, london <-> লন্ডন)
   const vPhonetic = toPhoneticSkeleton(variant).replace(/\s+/g, '');
   if (vPhonetic.length >= 3) {
     if (p.haystackPhoneticSet.has(vPhonetic)) return 0.92;
@@ -672,14 +839,20 @@ function scoreVariantAgainstPrepared(
     }
   }
 
+  // 10. Soft consonant equivalence (v<->b, z/j<->s, f<->p)
+  const vSoft = vPron.length >= 3 ? toSoftConsonantKey(vPron) : '';
+  if (vSoft.length >= 3 && p.haystackSoftPronKeySet.has(vSoft)) {
+    return 0.87;
+  }
+
   if (!allowFuzzy) return 0;
 
-  // 7. Generous typo / voice-misrecognition fallback on the user's input
+  // 11. Generous typo / voice-misrecognition fallback on the user's input
   const minFuzzyLen = allowShortFuzzy ? 3 : 4;
   let best = 0;
   if (vCompact.length >= minFuzzyLen) {
-    const maxAllowed = vCompact.length <= 5 ? 1 : 2;
-    const minRatio = vCompact.length <= 4 ? 0.66 : 0.68;
+    const maxAllowed = vCompact.length <= 6 ? 1 : 2;
+    const minRatio = vCompact.length <= 4 ? 0.65 : 0.7;
 
     for (let i = 0; i < p.haystackWords.length; i++) {
       const word = p.haystackWords[i];
@@ -703,13 +876,15 @@ function scoreVariantAgainstPrepared(
     }
 
     if (vLatin.length >= minFuzzyLen) {
-      for (const lw of p.haystackLatinWords) {
+      const lMaxAllowed = vLatin.length <= 6 ? 1 : 2;
+      const lMinRatio = vLatin.length <= 4 ? 0.65 : 0.7;
+      for (const lw of p.haystackDirectLatinWords) {
         if (!lw || lw.length < 3 || /^\d+$/.test(lw)) continue;
-        if (Math.abs(lw.length - vLatin.length) > maxAllowed) continue;
+        if (Math.abs(lw.length - vLatin.length) > lMaxAllowed) continue;
         const lDist = levenshteinDistance(vLatin, lw);
-        if (lDist <= maxAllowed) {
+        if (lDist <= lMaxAllowed) {
           const ratio = 1 - lDist / Math.max(vLatin.length, lw.length);
-          if (ratio >= minRatio && ratio > best) {
+          if (ratio >= lMinRatio && ratio > best) {
             best = ratio;
           }
         }
@@ -717,8 +892,19 @@ function scoreVariantAgainstPrepared(
     }
   }
 
-  // 8. Phonetic edit fallback for typos/voice errors
+  // 12. Pronunciation & phonetic edit fallback for typos/voice errors
   const minPhoneticFuzzyLen = allowShortFuzzy ? 3 : 4;
+  if (best < 0.78 && vPron.length >= minPhoneticFuzzyLen) {
+    for (const pk of p.haystackPronKeys) {
+      if (pk.length < 3 || /^\d+$/.test(pk)) continue;
+      if (Math.abs(pk.length - vPron.length) > 1) continue;
+      const pDist = levenshteinDistance(vPron, pk);
+      if (pDist <= 1) {
+        best = Math.max(best, vPron.length >= 4 ? 0.82 : 0.76);
+      }
+    }
+  }
+
   if (best < 0.74 && vPhonetic.length >= minPhoneticFuzzyLen) {
     for (const pw of p.haystackPhoneticWords) {
       if (pw.length < 3 || /^\d+$/.test(pw)) continue;
@@ -807,9 +993,12 @@ export function scoreRowMatch(row: PriceRow, rawQuery: string): number {
   }
 
   const firstTokenVariants = expandTokenVariants(tokens[0]);
-  const primaryBoost = firstTokenVariants.some((v) => v.length >= 2 && p.nameNorm.includes(v))
-    ? 0.04
-    : 0;
+  const firstPronKey = toPronunciationKey(tokens[0]).replace(/\s+/g, '');
+  const primaryBoost =
+    firstTokenVariants.some((v) => v.length >= 2 && p.nameNorm.includes(v)) ||
+    (firstPronKey.length >= 3 && p.namePronKeySet.has(firstPronKey))
+      ? 0.05
+      : 0;
 
   return Math.min(1, totalScore / tokens.length + primaryBoost);
 }
@@ -854,16 +1043,29 @@ export function pickBestVoiceTranscript(rows: PriceRow[], alternatives: string[]
   let bestScore = -1;
 
   for (const alt of cleaned) {
-    let matches = 0;
-    let maxRowScore = 0;
+    let strictMatches = 0;
+    let maxStrictScore = 0;
+    let simMatches = 0;
+    let maxSimScore = 0;
     for (const row of rows) {
       const s = scoreRowMatch(row, alt);
       if (s > 0) {
-        matches++;
-        if (s > maxRowScore) maxRowScore = s;
+        strictMatches++;
+        if (s > maxStrictScore) maxStrictScore = s;
+      } else {
+        const sim = scoreRowSimilarity(row, alt);
+        if (sim >= 0.56) {
+          simMatches++;
+          if (sim > maxSimScore) maxSimScore = sim;
+        }
       }
     }
-    const composite = matches > 0 ? maxRowScore * 10 + Math.min(matches, 5) : 0;
+    const composite =
+      strictMatches > 0
+        ? maxStrictScore * 20 + Math.min(strictMatches, 6) * 0.5
+        : simMatches > 0
+          ? maxSimScore * 10 + Math.min(simMatches, 4) * 0.3
+          : 0;
     if (composite > bestScore) {
       bestScore = composite;
       bestText = alt;
@@ -892,8 +1094,8 @@ export function getSimilarSuggestions(
   const matchedRows: Array<{ row: PriceRow; score: number }> = [];
   for (const row of rows) {
     const strict = scoreRowMatch(row, rawQuery);
-    const sim = strict > 0 ? strict : scoreRowSimilarity(row, rawQuery) * 0.85;
-    if (sim >= 0.55) {
+    const sim = strict > 0 ? strict : scoreRowSimilarity(row, rawQuery) * 0.88;
+    if (sim >= 0.5) {
       matchedRows.push({ row, score: sim });
     }
   }
