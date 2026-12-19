@@ -62,6 +62,12 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
   const [voiceMsg, setVoiceMsg] = useState('');
   const [voiceAlts, setVoiceAlts] = useState<string[]>([]);
   const [isScrolled, setIsScrolled] = useState(false);
+  const [introPopDone, setIntroPopDone] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setIntroPopDone(true), 620);
+    return () => clearTimeout(t);
+  }, []);
 
   useEffect(() => {
     const onScroll = () => {
@@ -202,7 +208,9 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
         className={`relative rounded-xl transition-all duration-300 ease-out ${
           isScrolled
             ? 'animate-search-float shadow-lg shadow-slate-900/12 dark:shadow-black/50 ring-1 ring-rose-500/20 dark:ring-rose-400/20'
-            : ''
+            : !introPopDone
+              ? 'animate-ios-search-pop'
+              : ''
         }`}
       >
         <Search className="w-4 h-4 text-slate-400 dark:text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors" />
