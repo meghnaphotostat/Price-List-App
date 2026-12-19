@@ -688,6 +688,13 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   const [recoveryFeedback, setRecoveryFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [ghSettings, setGhSettings] = useState<GitHubSyncSettings>(() => loadGitHubSyncSettings());
+
+  // Auto-fill Repo field from live server status so the user never has to re-type it on every device
+  useEffect(() => {
+    const serverRepo = serverStatus?.githubRepo?.trim();
+    if (!serverRepo) return;
+    setGhSettings((prev) => (prev.repo ? prev : { ...prev, repo: serverRepo }));
+  }, [serverStatus?.githubRepo]);
   const [ghSyncing, setGhSyncing] = useState(false);
   const [ghStatusMsg, setGhStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [pinFeedback, setPinFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -875,40 +882,52 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
 
   const handleSaveGitHubSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanedRepo = normalizeGitHubRepo(ghSettings.repo);
+    const cleanedRepo = normalizeGitHubRepo(ghSettings.repo || serverStatus?.githubRepo || '');
+    const cleanBranch = ghSettings.branch.trim() || 'main';
+    const cleanToken = ghSettings.token.trim();
     const next: GitHubSyncSettings = {
       repo: cleanedRepo,
-      branch: ghSettings.branch.trim() || 'main',
-      token: ghSettings.token.trim(),
+      branch: cleanBranch,
+      token: cleanToken,
     };
     setGhSettings(next);
-    saveGitHubSyncSettings(next);
 
-    if (!isGitHubSyncConfigured(next)) {
+    if (!/^[^/\s]+\/[^/\s]+$/.test(cleanedRepo)) {
       setGhStatusMsg({
         ok: false,
-        text: 'সঠিক রিপোজিটরি (যেমন: username/repo) ও Token লিখুন।',
+        text: 'সঠিক GitHub Repo লিখুন (যেমন: meghnaphotostat/Price-List-App)।',
       });
       return;
     }
 
-    // Also store privately inside Apps Script v5 PropertiesService so ANY device updates GitHub automatically!
-    if (
-      isMainShop &&
-      isOnline &&
-      config.mode === 'apps_script' &&
-      config.appsScriptUrl.trim() &&
-      sessionAuth?.pin
-    ) {
+    if (cleanToken.length < 10) {
+      setGhStatusMsg({
+        ok: false,
+        text: 'GitHub Personal Access Token দিন (Contents: Read and write অনুমতিসহ)।',
+      });
+      return;
+    }
+
+    const activeScriptUrl =
+      draft.mode === 'apps_script' &&
+      draft.appsScriptUrl.trim() &&
+      !/\/dev(?:\/|$|\?)/i.test(draft.appsScriptUrl.trim())
+        ? draft.appsScriptUrl.trim()
+        : config.mode === 'apps_script'
+          ? config.appsScriptUrl.trim()
+          : '';
+
+    // Primary path: store privately inside Apps Script v5 PropertiesService so ANY device updates GitHub automatically!
+    if (isMainShop && isOnline && activeScriptUrl && sessionAuth?.pin) {
       setGhSyncing(true);
       setGhStatusMsg(null);
       try {
         const res = await saveGitHubBridgeViaAppsScript(
-          config.appsScriptUrl,
+          activeScriptUrl,
           sessionAuth.pin,
-          next.repo,
-          next.branch,
-          next.token,
+          cleanedRepo,
+          cleanBranch,
+          cleanToken,
           sessionAuth.twoStepCode
         );
         if (res.appConfig) {
@@ -916,46 +935,89 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
             reachable: true,
             scriptVersion: res.appConfig.scriptVersion || 5,
             githubAutoSync: Boolean(res.appConfig.githubAutoSync),
-            githubRepo: res.appConfig.githubRepo || next.repo,
+            githubRepo: res.appConfig.githubRepo || cleanedRepo,
           });
         }
         if (res.githubSync?.ok) {
-          const msg = `সফল! GitHub Auto-Sync সার্ভারের সাথে যুক্ত হয়েছে (${next.repo})। এখন যেকোনো ফোন/পিসি থেকে পিন, রঙ বা নাম বদলালে মূল GitHub ফাইল অটো আপডেট হবে।`;
+          // Clear plaintext token from browser localStorage now that the server holds it securely for ALL devices
+          clearGitHubSyncSettings();
+          setGhSettings({ repo: cleanedRepo, branch: cleanBranch, token: '' });
+          const msg = `✅ সফল! সব ডিভাইসের জন্য চালু হয়েছে (${cleanedRepo})। এখন আর কোনো ফোনে বারবার Token বসাতে হবে না — যেকোনো ফোন থেকে কিছু বদলালেই মূল GitHub ওয়েবসাইট অটো আপডেট হবে।`;
           setGhStatusMsg({ ok: true, text: msg });
-          onNotify('সার্ভার-সাইড GitHub Auto-Sync চালু হয়েছে!');
-        } else {
-          const msg = `GitHub তথ্য সেভ হয়েছে, কিন্তু টেস্ট পুশ হয়নি: ${res.githubSync?.message || 'Token permission চেক করুন'}`;
-          setGhStatusMsg({ ok: false, text: msg });
-          onNotify(msg);
+          onNotify('সব ডিভাইসের জন্য GitHub Auto-Sync চালু হয়েছে!');
+          return;
         }
+        const msg =
+          res.githubSync?.message ||
+          'GitHub-এ পুশ হয়নি — Token-এ Contents: Read and write অনুমতি চালু আছে কিনা দেখুন।';
+        setGhStatusMsg({ ok: false, text: msg });
+        onNotify(msg);
+        return;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Apps Script-এ সেভ হয়নি';
+        const rawMsg = err instanceof Error ? err.message : 'Apps Script-এ সেভ হয়নি';
+        const is403 = /403|401|Contents|অনুমতি/i.test(rawMsg);
+        if (is403) {
+          setGhStatusMsg({
+            ok: false,
+            text: 'GitHub Token-এ লেখার অনুমতি (Contents: Read and write) নেই! নিচের বাটনে চাপ দিয়ে Token-এ "Contents = Read and write" চালু করে আবার সেভ করুন।',
+          });
+          onNotify('GitHub Token-এ Read and write অনুমতি দিন');
+          return;
+        }
+        // Fallback: save locally only if server endpoint is unreachable / older than v5
+        saveGitHubSyncSettings(next);
         setGhStatusMsg({
           ok: false,
-          text: `এই ব্রাউজারে সেভ হয়েছে, কিন্তু সব ডিভাইসের জন্য অটো-সিঙ্ক চালু করতে নতুন Apps Script (v5) Deploy করুন। (${msg})`,
+          text: `সার্ভারে সেভ করা যায়নি (${rawMsg})। নিশ্চিত করুন Google Sheet-এ Apps Script v5 ও /exec লিংক চালু আছে।`,
         });
-        onNotify('সব ডিভাইসে GitHub সিঙ্ক করতে Apps Script v5 আপডেট করুন');
+        onNotify(rawMsg);
+        return;
       } finally {
         setGhSyncing(false);
       }
-      return;
     }
 
+    // Offline or non-Apps-Script fallback
+    saveGitHubSyncSettings(next);
     setGhStatusMsg({
       ok: true,
-      text: 'GitHub কানেকশন এই ফোনে নিরাপদে সেভ হয়েছে (টোকেন কখনো GitHub-এ যায় না)।',
+      text: 'GitHub কানেকশন এই ব্রাউজারে সেভ হয়েছে। সব ডিভাইসে অটো চালু করতে ইন্টারনেট ও Apps Script v5 চালু রাখুন।',
     });
-    onNotify('GitHub রিয়েল-টাইম সিংক সংরক্ষিত হয়েছে');
+    onNotify('GitHub সেটিংস সংরক্ষিত হয়েছে');
   };
 
   const handlePushNowToGitHub = async () => {
-    if (!isGitHubSyncConfigured(ghSettings)) {
-      onNotify('আগে GitHub রিপোজিটরি ও Token সেভ করুন');
-      return;
-    }
     setGhSyncing(true);
     setGhStatusMsg(null);
     try {
+      // If server-side Auto-Sync is active, ANY device can push directly via Apps Script v5 without storing the token!
+      if (isMainShop && isOnline && serverStatus?.githubAutoSync && sessionAuth?.pin) {
+        const syncRes = await pushGlobalSecurityAndConfig(draft, {
+          includeAppsScriptUrl: true,
+          commitMessage: `Sync ${draft.shopName} settings & security from app`,
+        });
+        if (syncRes.githubSynced) {
+          const msg =
+            '✅ সফল! সার্ভার থেকে সরাসরি GitHub-এ আপডেট হয়েছে। ৩০–৬০ সেকেন্ডে সব ফোন ও পিসিতে নতুন তথ্য চলে যাবে।';
+          setGhStatusMsg({ ok: true, text: msg });
+          onNotify('GitHub-এ রিয়েল-টাইম আপডেট সফল হয়েছে!');
+          return;
+        }
+        const failMsg =
+          syncRes.notes[0] ||
+          'সার্ভার থেকে GitHub-এ আপডেট হয়নি — Token-এ Contents: Read and write অনুমতি চেক করুন।';
+        setGhStatusMsg({ ok: false, text: failMsg });
+        onNotify(failMsg);
+        return;
+      }
+
+      if (!isGitHubSyncConfigured(ghSettings)) {
+        const msg = 'আগে GitHub Repo ও Token বসিয়ে "চালু ও সেভ করুন" চাপুন।';
+        setGhStatusMsg({ ok: false, text: msg });
+        onNotify(msg);
+        return;
+      }
+
       await onSaveConfig(draft);
       const { updatedFiles } = await publishStoreConfigToGitHub(
         ghSettings,
@@ -964,7 +1026,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       );
       setGhStatusMsg({
         ok: true,
-        text: `সফল! ${updatedFiles.join(' ও ')} GitHub-এ আপডেট হয়েছে। ৩০–৬০ সেকেন্ডে সবার মোবাইলে নতুন তথ্য ও পিন কার্যকর হবে।`,
+        text: `✅ সফল! ${updatedFiles.join(' ও ')} GitHub-এ আপডেট হয়েছে। ৩০–৬০ সেকেন্ডে সবার মোবাইলে নতুন তথ্য ও পিন কার্যকর হবে।`,
       });
       onNotify('GitHub-এ রিয়েল-টাইম আপডেট সফল হয়েছে');
     } catch (err) {
@@ -1353,13 +1415,15 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
               </span>
               <span
                 className={`px-2 py-0.5 rounded-md ${
-                  serverStatus?.githubAutoSync || isGitHubSyncConfigured(ghSettings)
-                    ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
-                    : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                  serverStatus?.githubAutoSync
+                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                    : isGitHubSyncConfigured(ghSettings)
+                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                      : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
                 }`}
               >
                 {serverStatus?.githubAutoSync
-                  ? `GitHub Auto-Sync: চালু (${serverStatus.githubRepo || 'Connected'})`
+                  ? `GitHub: সব ডিভাইসে চালু (${serverStatus.githubRepo || 'Connected'})`
                   : isGitHubSyncConfigured(ghSettings)
                     ? 'GitHub: শুধু এই ব্রাউজারে যুক্ত'
                     : 'GitHub Auto-Sync: যুক্ত নয়'}
@@ -2730,72 +2794,95 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                     <div className="flex items-center gap-2">
                       <Code2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                       <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
-                        GitHub রিয়েল-টাইম অটো-সিঙ্ক (পুরো ওয়েবসাইট ও পিন গ্লোবাল আপডেট)
+                        একবার সেটআপ = সব ডিভাইসে অটো আপডেট (GitHub Auto-Sync)
                       </span>
                     </div>
                     <span
                       className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                        serverStatus?.githubAutoSync || isGitHubSyncConfigured(ghSettings)
-                          ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
-                          : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
+                        serverStatus?.githubAutoSync
+                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                          : isGitHubSyncConfigured(ghSettings)
+                            ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                            : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
                       }`}
                     >
                       {serverStatus?.githubAutoSync
-                        ? `সার্ভার অটো-সিঙ্ক চালু (${serverStatus.githubRepo || 'Connected'})`
+                        ? `সব ডিভাইসে চালু (${serverStatus.githubRepo || 'Connected'})`
                         : isGitHubSyncConfigured(ghSettings)
-                          ? 'যুক্ত আছে (লোকাল)'
+                          ? 'শুধু এই ব্রাউজারে যুক্ত'
                           : 'যুক্ত নয়'}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
-                    একবার আপনার GitHub Repo ও Fine-grained Token (Contents: Read &amp; Write) বসিয়ে সেভ করলে এটি গোপনে আপনার Google Apps Script (v5)-এ সংরক্ষিত থাকবে (GitHub-এ বা শিটে কখনো দেখাবে না)। এরপর <strong>যেকোনো ফোন বা পিসি</strong> থেকে পিন, রঙ, দোকানের নাম বা Apps Script লিংক বদলালে সরাসরি GitHub-এর <code className="px-1 rounded bg-slate-200/70 dark:bg-zinc-800">docs/store-config.json</code> অটো আপডেট হয়ে সবার মোবাইলে চলে যাবে!
+                    <strong>যেকোনো এক ফোন বা পিসি</strong> থেকে নিচের ৩টি ঘর একবার পূরণ করে সেভ করুন — এটি গোপনে আপনার সার্ভারে সেভ হয়ে যাবে, তাই <strong>অন্য কোনো ফোনে বারবার Token বসাতে হবে না!</strong> এরপর যেকোনো জায়গা থেকে পিন, রঙ, নাম বা লিংক বদলালেই মূল GitHub ওয়েবসাইট অটো আপডেট হবে।
                   </p>
 
-                  <form onSubmit={(e) => void handleSaveGitHubSettings(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      value={ghSettings.repo}
-                      onChange={(e) => setGhSettings((p) => ({ ...p, repo: e.target.value }))}
-                      placeholder="username/repo-name (বা .github.io লিংক)"
-                      className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
-                    />
-                    <input
-                      type="text"
-                      value={ghSettings.branch}
-                      onChange={(e) => setGhSettings((p) => ({ ...p, branch: e.target.value }))}
-                      placeholder="Branch (যেমন: main)"
-                      className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
-                    />
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      value={ghSettings.token}
-                      onChange={(e) => setGhSettings((p) => ({ ...p, token: e.target.value }))}
-                      placeholder="GitHub Personal Access Token"
-                      className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
-                    />
-                    <div className="sm:col-span-3 flex flex-wrap items-center gap-2">
+                  <form onSubmit={(e) => void handleSaveGitHubSettings(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <label className="space-y-1 block">
+                      <span className="block text-[10px] font-bold text-slate-600 dark:text-zinc-300">
+                        ১. GitHub Repo (বা .github.io লিংক)
+                      </span>
+                      <input
+                        type="text"
+                        value={ghSettings.repo}
+                        onChange={(e) => setGhSettings((p) => ({ ...p, repo: e.target.value }))}
+                        placeholder="meghnaphotostat/Price-List-App"
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </label>
+                    <label className="space-y-1 block">
+                      <span className="block text-[10px] font-bold text-slate-600 dark:text-zinc-300">
+                        ২. Branch (সাধারণত main)
+                      </span>
+                      <input
+                        type="text"
+                        value={ghSettings.branch}
+                        onChange={(e) => setGhSettings((p) => ({ ...p, branch: e.target.value }))}
+                        placeholder="main"
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </label>
+                    <label className="space-y-1 block">
+                      <span className="block text-[10px] font-bold text-slate-600 dark:text-zinc-300">
+                        ৩. GitHub Token (Contents: Read &amp; Write)
+                      </span>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={ghSettings.token}
+                        onChange={(e) => setGhSettings((p) => ({ ...p, token: e.target.value }))}
+                        placeholder={
+                          serverStatus?.githubAutoSync
+                            ? 'সার্ভারে সেভ আছে (বদলাতে নতুন দিন)'
+                            : 'github_pat_... পেস্ট করুন'
+                        }
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                      />
+                    </label>
+                    <div className="sm:col-span-3 flex flex-wrap items-center gap-2 pt-0.5">
                       <button
                         type="submit"
                         disabled={ghSyncing}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-xs font-bold hover:opacity-90 disabled:opacity-55"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-xs font-bold hover:opacity-90 disabled:opacity-55"
                       >
                         <Save className="w-3.5 h-3.5" />
-                        {ghSyncing ? 'সংযুক্ত হচ্ছে...' : 'GitHub Auto-Sync চালু ও সেভ করুন'}
+                        {ghSyncing
+                          ? 'যাচাই ও সেভ হচ্ছে...'
+                          : serverStatus?.githubAutoSync
+                            ? 'নতুন Token / Repo আপডেট করুন'
+                            : 'সেভ ও সব ডিভাইসে চালু করুন'}
                       </button>
                       {(isGitHubSyncConfigured(ghSettings) || serverStatus?.githubAutoSync) && (
                         <>
-                          {isGitHubSyncConfigured(ghSettings) && (
-                            <button
-                              type="button"
-                              disabled={ghSyncing || !isOnline}
-                              onClick={() => void handlePushNowToGitHub()}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-55"
-                            >
-                              <RefreshCw className={`w-3.5 h-3.5 ${ghSyncing ? 'animate-spin' : ''}`} />
-                              {ghSyncing ? 'আপডেট হচ্ছে...' : 'এখনই GitHub-এ রিয়েল-টাইম সেভ করুন'}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={ghSyncing || !isOnline}
+                            onClick={() => void handlePushNowToGitHub()}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-55"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${ghSyncing ? 'animate-spin' : ''}`} />
+                            {ghSyncing ? 'আপডেট হচ্ছে...' : 'এখনই সব জায়গায় Push করুন'}
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -2828,18 +2915,27 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                                 onNotify('GitHub টোকেন ও Auto-Sync বন্ধ করা হয়েছে');
                               })();
                             }}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-600 text-xs font-bold text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
+                            className="px-2.5 py-2 rounded-lg border border-slate-300 dark:border-zinc-600 text-xs font-bold text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
                           >
                             টোকেন মুছুন
                           </button>
                         </>
                       )}
+                      <a
+                        href="https://github.com/settings/personal-access-tokens"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 text-[11px] font-bold hover:bg-sky-100 dark:hover:bg-sky-900/50"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        GitHub Token তৈরি / Permission ঠিক করুন
+                      </a>
                     </div>
                   </form>
 
                   {ghStatusMsg && (
                     <div
-                      className={`p-2.5 rounded-lg border text-[11px] font-semibold ${
+                      className={`p-2.5 rounded-lg border text-[11px] font-semibold leading-relaxed ${
                         ghStatusMsg.ok
                           ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
                           : 'bg-red-50 dark:bg-red-950/35 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
