@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   Copy,
-  Download,
   Loader2,
   Minus,
   Plus,
@@ -10,10 +9,9 @@ import {
   Share2,
   ShoppingBag,
   Trash2,
-  X,
 } from 'lucide-react';
 import { EstimateLine, PriceRow, SheetConfig } from '../types/pricelist';
-import { generateMemoPdfFile, PaperSize } from '../utils/memoPdf';
+import { generateMemoPdfFile } from '../utils/memoPdf';
 import { convertToBnDigit, formatTaka } from '../utils/searchEngine';
 
 interface EstimateViewProps {
@@ -37,16 +35,6 @@ function triggerBlobDownload(blob: Blob, fileName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-const PAPER_SIZE_OPTIONS: Array<{
-  id: PaperSize;
-  title: string;
-  desc: string;
-}> = [
-  { id: 'a4', title: 'A4', desc: 'স্ট্যান্ডার্ড ফুল পেজ' },
-  { id: 'a5', title: 'A5', desc: 'মাঝারি মেমো পেজ' },
-  { id: 'pos80', title: '80mm POS', desc: 'থার্মাল রশিদ' },
-];
-
 export const EstimateView: React.FC<EstimateViewProps> = ({
   lines,
   allRows,
@@ -56,9 +44,7 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
   onClearLines,
 }) => {
   const [copied, setCopied] = useState(false);
-  const [paperSize, setPaperSize] = useState<PaperSize>('a4');
-  const [pdfModalOpen, setPdfModalOpen] = useState(false);
-  const [pdfBusy, setPdfBusy] = useState<'share' | 'download' | null>(null);
+  const [pdfBusy, setPdfBusy] = useState<'share' | null>(null);
   const [pdfStatus, setPdfStatus] = useState<string | null>(null);
 
   const netTotal = useMemo(
@@ -157,7 +143,8 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
     if (lines.length === 0 || pdfBusy) return;
     setPdfBusy('share');
     try {
-      const { file, blob, fileName } = await generateMemoPdfFile(lines, config, paperSize);
+      // Mobile-optimized 105mm portrait memo PDF so Bengali text stays large & crisp on phones
+      const { file, blob, fileName } = await generateMemoPdfFile(lines, config, 'mobile');
       const nav = navigator as Navigator & {
         canShare?: (data?: ShareData) => boolean;
       };
@@ -168,7 +155,7 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
             files: [file],
             title: `${config.shopName || 'সুজন গার্মেন্টস'} - ক্যাশ মেমো`,
           });
-          flashStatus('PDF শেয়ার সম্পন্ন হয়েছে');
+          flashStatus('মোবাইল সাইজ PDF শেয়ার সম্পন্ন হয়েছে');
           return;
         } catch (err) {
           if (err instanceof Error && err.name === 'AbortError') return;
@@ -176,7 +163,7 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
       }
 
       triggerBlobDownload(blob, fileName);
-      flashStatus('PDF ডাউনলোড হয়েছে — পছন্দের অ্যাপে পাঠান');
+      flashStatus('মোবাইল সাইজ PDF ডাউনলোড হয়েছে — পছন্দের অ্যাপে পাঠান');
     } catch {
       flashStatus('PDF তৈরি করা যায়নি');
     } finally {
@@ -184,42 +171,22 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
     }
   };
 
-  const handleDownloadPdf = async () => {
-    if (lines.length === 0 || pdfBusy) return;
-    setPdfBusy('download');
-    try {
-      const { blob, fileName } = await generateMemoPdfFile(lines, config, paperSize);
-      triggerBlobDownload(blob, fileName);
-      setPdfModalOpen(false);
-      flashStatus(`${paperSize.toUpperCase()} PDF ডাউনলোড হয়েছে`);
-    } catch {
-      flashStatus('PDF ডাউনলোড করা যায়নি');
-    } finally {
-      setPdfBusy(null);
-    }
-  };
-
-  const handlePrintWithSize = () => {
-    const styleId = 'sujan-dynamic-page-size';
-    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
-    if (!styleEl) {
-      styleEl = document.createElement('style');
-      styleEl.id = styleId;
-      document.head.appendChild(styleEl);
-    }
-
-    const pageCss =
-      paperSize === 'a5'
-        ? '@page { size: A5 portrait; margin: 8mm; }'
-        : paperSize === 'pos80'
-        ? '@page { size: 80mm auto; margin: 3mm; }'
-        : '@page { size: A4 portrait; margin: 10mm; }';
-
-    styleEl.textContent = pageCss;
-    setPdfModalOpen(false);
+  const handleOpenNativePrint = () => {
+    // Clear any stale hardcoded @page size so PC / Mobile native Print & Save as PDF dialog lets user choose paper size freely
+    const stale = document.getElementById('sujan-dynamic-page-size');
+    if (stale) stale.remove();
+    const prevTitle = document.title;
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    document.title = `${config.shopName || 'Cash-Memo'}-${dateStamp}`;
     setTimeout(() => {
-      window.print();
-    }, 80);
+      try {
+        window.print();
+      } finally {
+        setTimeout(() => {
+          document.title = prevTitle;
+        }, 400);
+      }
+    }, 40);
   };
 
   const ownerAddressLine = [config.shopOwner, config.shopAddress]
@@ -284,7 +251,7 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
               return (
                 <div
                   key={line.lineId}
-                  className="odd:bg-white even:bg-sky-50/70 dark:odd:bg-[#222222] dark:even:bg-[#2a2f37] px-3 sm:px-4 py-1.5 sm:py-2 space-y-1"
+                  className="print-keep-together odd:bg-white even:bg-sky-50/70 dark:odd:bg-[#222222] dark:even:bg-[#2a2f37] px-3 sm:px-4 py-1.5 sm:py-2 space-y-1 transition-colors"
                 >
                   {/* Line 1: Serial + Name + Delete */}
                   <div className="flex items-start justify-between gap-2">
@@ -425,9 +392,9 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => setPdfModalOpen(true)}
+                onClick={handleOpenNativePrint}
                 disabled={pdfBusy !== null}
-                className="inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-slate-900 dark:bg-zinc-700 hover:opacity-90 disabled:opacity-60 text-white text-[11px] sm:text-xs font-bold transition-opacity whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg bg-slate-900 dark:bg-zinc-700 hover:opacity-90 disabled:opacity-60 text-white text-[11px] sm:text-xs font-bold transition-all active:scale-[0.98] whitespace-nowrap"
               >
                 <Printer className="w-3.5 h-3.5" />
                 ডাউনলোড / প্রিন্ট
@@ -450,88 +417,6 @@ export const EstimateView: React.FC<EstimateViewProps> = ({
         </div>
       )}
 
-      {/* Paper Size Selection + PDF Download / Print Modal */}
-      {pdfModalOpen && (
-        <div
-          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="পেপার সাইজ ও PDF অপশন"
-          onClick={() => setPdfModalOpen(false)}
-        >
-          <div
-            className="animate-modal-pop w-full max-w-sm bg-white dark:bg-[#222222] rounded-2xl border border-slate-200 dark:border-zinc-700 shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 bg-rose-600 text-white flex items-center justify-between">
-              <span className="text-sm font-bold">পেপার সাইজ ও প্রিন্ট / PDF</span>
-              <button
-                type="button"
-                onClick={() => setPdfModalOpen(false)}
-                aria-label="বন্ধ করুন"
-                className="w-7 h-7 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-4">
-              <div className="space-y-1.5">
-                <p className="text-xs font-bold text-slate-600 dark:text-zinc-300">
-                  পেপার সাইজ নির্বাচন করুন:
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {PAPER_SIZE_OPTIONS.map((opt) => {
-                    const active = paperSize === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setPaperSize(opt.id)}
-                        className={`p-2 rounded-xl border text-center transition-all ${
-                          active
-                            ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-600 text-rose-700 dark:text-rose-300 shadow-xs'
-                            : 'bg-slate-50 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="text-xs font-extrabold">{opt.title}</div>
-                        <div className="text-[10px] opacity-80 mt-0.5 leading-tight">
-                          {opt.desc}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handleDownloadPdf}
-                  disabled={pdfBusy !== null}
-                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold transition-colors"
-                >
-                  {pdfBusy === 'download' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Download className="w-4 h-4" />
-                  )}
-                  PDF ডাউনলোড
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handlePrintWithSize}
-                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-900 dark:bg-zinc-700 hover:opacity-90 text-white text-xs font-bold transition-opacity"
-                >
-                  <Printer className="w-4 h-4" />
-                  প্রিন্ট করুন
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </section>
   );
 };

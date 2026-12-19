@@ -74,6 +74,15 @@ const LEGACY_V1_APPS_SCRIPT_URL =
 const DEFAULT_APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbxNpcMCS_9ruox2OEW-ofwUxoSE-MGLPordeUs_y0ZdAjdZTY8DCIuDstSkEmMIcx19JA/exec';
 
+function isPublicAppsScriptUrl(url?: string): boolean {
+  const u = (url || '').trim();
+  if (!u) return false;
+  return (
+    /^https:\/\/script\.google(usercontent)?\.com\//i.test(u) &&
+    !/\/dev(?:\/|$|\?)/i.test(u)
+  );
+}
+
 export interface LiveServerStatus {
   reachable: boolean;
   scriptVersion: number;
@@ -149,11 +158,13 @@ function loadSavedConfig(): SheetConfig {
         appsScriptUrl: DEFAULT_APPS_SCRIPT_URL,
       };
     }
-    // Auto-migrate devices still pointing to the retired v1 Apps Script URL to live v5
+    // Auto-migrate devices still pointing to the retired v1 Apps Script URL
+    // OR accidentally poisoned with a private /dev test URL back to live /exec v5
     if (
       !isManuallyDisconnected() &&
       parsed.mode === 'apps_script' &&
-      parsed.appsScriptUrl?.trim() === LEGACY_V1_APPS_SCRIPT_URL
+      (parsed.appsScriptUrl?.trim() === LEGACY_V1_APPS_SCRIPT_URL ||
+        /\/dev(?:\/|$|\?)/i.test(parsed.appsScriptUrl?.trim() || ''))
     ) {
       return {
         ...DEFAULT_CONFIG,
@@ -458,8 +469,17 @@ export default function App() {
           schema,
           remoteAppConfig,
         } = await fetchGoogleSheetBundle(targetConfig);
-        setRows(fetched);
-        setSheetSchema(schema);
+        const makeRowsSig = (list: PriceRow[]) =>
+          list
+            .map(
+              (r) =>
+                `${r.id}|${r.menuGroup}|${r.category}|${r.itemName}|${r.size}|${r.dozenPrice}|${r.piecePrice}|${r.quality}|${r.fabricNote}|${r.imageUrl || ''}|${r.stockStatus}`
+            )
+            .join('\n');
+        if (makeRowsSig(fetched) !== makeRowsSig(rowsRef.current)) {
+          setRows(fetched);
+          setSheetSchema(schema);
+        }
         setSourcePendingSync(false);
         setLastError(null);
 
@@ -473,12 +493,12 @@ export default function App() {
               githubRepo: remoteAppConfig.githubRepo || '',
             });
           } else {
-            setServerStatus({
+            setServerStatus((prev) => ({
               reachable: true,
-              scriptVersion: 1,
-              githubAutoSync: false,
-              githubRepo: '',
-            });
+              scriptVersion: prev.scriptVersion >= 2 ? prev.scriptVersion : 1,
+              githubAutoSync: prev.scriptVersion >= 5 ? prev.githubAutoSync : false,
+              githubRepo: prev.scriptVersion >= 5 ? prev.githubRepo : '',
+            }));
           }
         }
 
@@ -501,10 +521,9 @@ export default function App() {
                   ? remoteAppConfig.theme
                   : targetConfig.theme;
             const remoteScriptUrl = remoteAppConfig.appsScriptUrl?.trim() || '';
-            const validRemoteScriptUrl =
-              remoteScriptUrl && /^https:\/\/script\.google(usercontent)?\.com\//i.test(remoteScriptUrl)
-                ? remoteScriptUrl
-                : '';
+            const validRemoteScriptUrl = isPublicAppsScriptUrl(remoteScriptUrl)
+              ? remoteScriptUrl
+              : '';
             const updatedCfg: SheetConfig = {
               ...targetConfig,
               ...(validRemoteScriptUrl ? { appsScriptUrl: validRemoteScriptUrl } : {}),
@@ -924,7 +943,7 @@ export default function App() {
     try {
       const [ghPatch, scriptCfg] = await Promise.all([
         fetchPublishedStoreConfig(DEFAULT_CONFIG),
-        hasScript ? fetchRemoteAppConfigFast(current.appsScriptUrl, 5000) : Promise.resolve(null),
+        hasScript ? fetchRemoteAppConfigFast(current.appsScriptUrl, 9000) : Promise.resolve(null),
       ]);
       if (seq !== settingsFetchSeqRef.current) return;
 
@@ -951,9 +970,9 @@ export default function App() {
         } else if (hasScript && liveReached) {
           setServerStatus((prev) => ({
             reachable: prev.reachable,
-            scriptVersion: prev.scriptVersion || 1,
-            githubAutoSync: false,
-            githubRepo: '',
+            scriptVersion: prev.scriptVersion || 0,
+            githubAutoSync: prev.githubAutoSync,
+            githubRepo: prev.githubRepo,
           }));
         }
       }
@@ -964,10 +983,9 @@ export default function App() {
         const localTs = current.configUpdatedAt || 0;
         if (scriptTs > localTs) {
           const remoteScriptUrl = scriptCfg.appsScriptUrl?.trim() || '';
-          const validRemoteScriptUrl =
-            remoteScriptUrl && /^https:\/\/script\.google(usercontent)?\.com\//i.test(remoteScriptUrl)
-              ? remoteScriptUrl
-              : '';
+          const validRemoteScriptUrl = isPublicAppsScriptUrl(remoteScriptUrl)
+            ? remoteScriptUrl
+            : '';
           const mergedScriptCfg: SheetConfig = {
             ...current,
             ...(validRemoteScriptUrl ? { appsScriptUrl: validRemoteScriptUrl } : {}),

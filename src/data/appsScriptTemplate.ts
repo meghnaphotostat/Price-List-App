@@ -67,8 +67,8 @@ var DEFAULT_SETTINGS_ROWS = [
   ["pwaAppName", "", "ইনস্টল করা অ্যাপের পূর্ণ নাম"],
   ["pwaShortName", "", "ফোনের হোমস্ক্রিন শর্ট নাম (সর্বোচ্চ ১৪ অক্ষর)"],
   ["pwaIconBg", "", "অ্যাপ আইকনের ব্যাকগ্রাউন্ড রঙ (যেমন: #e11d48)"],
-  ["appsScriptUrl", "", "বর্তমান Apps Script Web App URL (নতুন শিটে বদলালে সব ফোনে চলে যাবে)"],
-  ["githubRepo", "", "GitHub Repo (যেমন: username/repo-name) — এক শিটে বসালেই অটো Push চালু হবে"],
+  ["appsScriptUrl", "", "বর্তমান Apps Script /exec লিংক (/dev নয় — সব ফোনে অটো যাবে)"],
+  ["githubRepo", "", "GitHub Repo (যেমন: username/repo-name — .github.io লিংক দিলেও অটো ঠিক হবে)"],
   ["githubBranch", "main", "GitHub Branch (সাধারণত main)"],
   ["githubToken", "", "এখানে Token পেস্ট করলেই গোপনে সেভ হয়ে ঘরটি অটো SAVED_SECURELY হবে ও GitHub-এ Push হবে!"],
   ["updatedAt", "", "স্বয়ংক্রিয় আপডেট সময় (হাতে পরিবর্তন করার দরকার নেই)"],
@@ -197,14 +197,22 @@ function pushSettingsToGitHubNow() {
 function showGitHubSyncStatus() {
   var ui = SpreadsheetApp.getUi();
   var bridge = getGitHubBridgeInfo_();
-  var svcUrl = "";
-  try { svcUrl = String(ScriptApp.getService().getUrl() || "").trim(); } catch (err) {}
+  var displayUrl = "";
+  try {
+    var sheetMap = readSettingsMap_(SpreadsheetApp.getActiveSpreadsheet());
+    if (isAllowedScriptUrl_(sheetMap.appsScriptUrl)) {
+      displayUrl = String(sheetMap.appsScriptUrl).trim();
+    } else {
+      var svcUrl = String(ScriptApp.getService().getUrl() || "").trim();
+      if (isAllowedScriptUrl_(svcUrl)) displayUrl = svcUrl;
+    }
+  } catch (err) {}
   if (bridge.configured) {
     ui.alert(
       "✅ GitHub Auto-Sync চালু আছে!\\n\\n" +
       "Repo: " + bridge.repo + "\\n" +
       "Branch: " + bridge.branch + "\\n" +
-      (svcUrl ? "Web App URL: " + svcUrl + "\\n" : "") +
+      (displayUrl ? "Web App URL (/exec): " + displayUrl + "\\n" : "Web App URL: Deploy → Web App থেকে /exec লিংকটি AppSettings-এর appsScriptUrl ঘরে বসান\\n") +
       "Token: গোপনে Apps Script-এ সুরক্ষিত (শিটে রাখা হয়নি)।"
     );
   } else {
@@ -241,11 +249,19 @@ function absorbGitHubCellsFromSheet_(spreadsheet, sheetMap) {
   var changed = false;
 
   if (Object.prototype.hasOwnProperty.call(sheetMap, "githubRepo")) {
-    var rawRepo = cleanRepo_(sheetMap.githubRepo || "");
-    var curRepo = String(props.getProperty(GH_REPO_PROP) || "").trim();
-    if (rawRepo && /^[^/\\s]+\\/[^/\\s]+$/.test(rawRepo) && rawRepo !== curRepo) {
-      props.setProperty(GH_REPO_PROP, rawRepo);
-      changed = true;
+    var origRepo = String(sheetMap.githubRepo || "").trim();
+    var rawRepo = cleanRepo_(origRepo);
+    var curRepo = cleanRepo_(props.getProperty(GH_REPO_PROP) || "");
+    if (rawRepo && /^[^/\\s]+\\/[^/\\s]+$/.test(rawRepo)) {
+      if (rawRepo !== curRepo) {
+        props.setProperty(GH_REPO_PROP, rawRepo);
+        changed = true;
+      }
+      if (origRepo !== rawRepo) {
+        try {
+          writeSettingsKey_(spreadsheet, "githubRepo", rawRepo);
+        } catch (err) {}
+      }
     }
   }
 
@@ -456,11 +472,18 @@ function readStoredPropsConfig_() {
 
 function getGitHubBridgeInfo_() {
   var props = PropertiesService.getScriptProperties();
-  var repo = String(props.getProperty(GH_REPO_PROP) || "").trim();
+  var storedRepo = String(props.getProperty(GH_REPO_PROP) || "").trim();
+  var repo = cleanRepo_(storedRepo);
+  if (repo && repo !== storedRepo && /^[^/\\s]+\\/[^/\\s]+$/.test(repo)) {
+    try {
+      props.setProperty(GH_REPO_PROP, repo);
+      props.setProperty(GH_PENDING_PUSH_PROP, "1");
+    } catch (err) {}
+  }
   var branch = String(props.getProperty(GH_BRANCH_PROP) || "main").trim() || "main";
   var token = String(props.getProperty(GH_TOKEN_PROP) || "").trim();
   return {
-    configured: Boolean(repo && repo.indexOf("/") > 0 && token.length >= 10),
+    configured: Boolean(repo && /^[^/\\s]+\\/[^/\\s]+$/.test(repo) && token.length >= 10),
     repo: repo,
     branch: branch,
     token: token
@@ -468,16 +491,31 @@ function getGitHubBridgeInfo_() {
 }
 
 function cleanRepo_(raw) {
-  return String(raw || "")
-    .trim()
-    .replace(/^https?:\\/\\/github\\.com\\//i, "")
-    .replace(/\\.git$/i, "")
-    .replace(/\\/+$/, "");
+  var s = String(raw || "").trim();
+  if (!s) return "";
+  s = s.replace(/[?#].*$/, "").trim();
+  s = s.replace(/^https?:\\/\\//i, "").replace(/^www\\./i, "");
+  var ghPagesMatch = s.match(/^([^/\\s]+)\\.github\\.io\\/([^/\\s]+)/i);
+  if (ghPagesMatch) {
+    return ghPagesMatch[1] + "/" + ghPagesMatch[2].replace(/\\.git$/i, "");
+  }
+  s = s.replace(/^github\\.com\\//i, "").replace(/\\.git$/i, "").replace(/\\/+$/, "");
+  var parts = s.split("/");
+  var cleanParts = [];
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i]) cleanParts.push(parts[i]);
+  }
+  if (cleanParts.length >= 2) {
+    return cleanParts[0] + "/" + cleanParts[1].replace(/\\.git$/i, "");
+  }
+  return s;
 }
 
 function isAllowedScriptUrl_(raw) {
   var u = String(raw || "").trim();
-  return /^https:\\/\\/script\\.google(usercontent)?\\.com\\//i.test(u);
+  if (!/^https:\\/\\/script\\.google(usercontent)?\\.com\\//i.test(u)) return false;
+  if (/\\/dev(?:\\/|$|\\?)/i.test(u)) return false;
+  return true;
 }
 
 function putGitHubFileFromServer_(bridge, filePath, contentText, commitMessage, skipIfMissing) {
@@ -525,7 +563,25 @@ function putGitHubFileFromServer_(bridge, filePath, contentText, commitMessage, 
   });
   var putCode = putRes.getResponseCode();
   if (putCode < 200 || putCode >= 300) {
-    return { updated: false, error: "GitHub-এ আপডেট করা যায়নি (HTTP " + putCode + ")।" };
+    var ghErrMsg = "";
+    try {
+      var parsedErr = JSON.parse(putRes.getContentText() || "{}");
+      if (parsedErr && parsedErr.message) ghErrMsg = String(parsedErr.message);
+    } catch (err) {}
+    if (putCode === 403 || putCode === 401) {
+      return {
+        updated: false,
+        error:
+          "GitHub Token-এ লেখার অনুমতি (Contents: Read and write) নেই! GitHub → Settings → Developer settings → Fine-grained tokens → Repository permissions → Contents = \\"Read and write\\" চালু করুন (Classic হলে \\"repo\\" টিক দিন)।\\n(HTTP " +
+          putCode +
+          (ghErrMsg ? ": " + ghErrMsg : "") +
+          ")"
+      };
+    }
+    return {
+      updated: false,
+      error: "GitHub-এ আপডেট করা যায়নি (HTTP " + putCode + (ghErrMsg ? ": " + ghErrMsg : "") + ")।"
+    };
   }
   return { updated: true };
 }

@@ -19,8 +19,79 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
-    <script type="module" crossorigin src="./assets/index-D6AUAVdP.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-imuSoFA4.css">
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+          var isDark = localStorage.getItem('theme') === 'dark';
+          if (isDark) root.classList.add('dark');
+          var raw = localStorage.getItem('sujan_pricelist_config_v1');
+          var cfg = raw ? JSON.parse(raw) : null;
+          if (cfg && cfg.shopName) {
+            var brandName = (cfg.pwaBrand && cfg.pwaBrand.appName) || cfg.shopName;
+            if (brandName) document.title = brandName + ' মূল্য তালিকা';
+          }
+          var t = cfg && cfg.theme;
+          var isHex = function (v) { return typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.trim()); };
+          var shade = function (hex, d) {
+            var c = hex.replace('#', '');
+            var r = Math.max(0, Math.min(255, parseInt(c.slice(0, 2), 16) + d));
+            var g = Math.max(0, Math.min(255, parseInt(c.slice(2, 4), 16) + d));
+            var b = Math.max(0, Math.min(255, parseInt(c.slice(4, 6), 16) + d));
+            return '#' + [r, g, b].map(function (n) { return n.toString(16).padStart(2, '0'); }).join('');
+          };
+          var txt = function (hex) {
+            var c = hex.replace('#', '');
+            var lum = (0.299 * parseInt(c.slice(0, 2), 16) + 0.587 * parseInt(c.slice(2, 4), 16) + 0.114 * parseInt(c.slice(4, 6), 16)) / 255;
+            return lum > 0.65 ? '#0f172a' : '#ffffff';
+          };
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (t && typeof t === 'object') {
+            var hasAny = false;
+            if (isHex(t.primary)) {
+              hasAny = true;
+              var p = t.primary.trim().toLowerCase();
+              root.setAttribute('data-has-primary', '1');
+              root.style.setProperty('--sg-primary', p);
+              root.style.setProperty('--sg-primary-dark', shade(p, -22));
+              root.style.setProperty('--sg-primary-text', txt(p));
+            }
+            var h = isHex(t.headerBg) ? t.headerBg.trim().toLowerCase() : (isHex(t.primary) ? t.primary.trim().toLowerCase() : null);
+            if (h) {
+              hasAny = true;
+              root.setAttribute('data-has-header', '1');
+              root.style.setProperty('--sg-header-bg', h);
+              root.style.setProperty('--sg-header-bg-end', shade(h, -26));
+              root.style.setProperty('--sg-header-text', txt(h));
+              if (meta) meta.setAttribute('content', isDark ? '#1a1a1a' : h);
+            }
+            var n = isHex(t.bottomNavBg) ? t.bottomNavBg.trim().toLowerCase() : (isHex(t.primary) ? t.primary.trim().toLowerCase() : null);
+            if (n) {
+              hasAny = true;
+              root.setAttribute('data-has-nav', '1');
+              root.style.setProperty('--sg-nav-bg', n);
+              root.style.setProperty('--sg-nav-bg-end', shade(n, -26));
+              root.style.setProperty('--sg-nav-text', txt(n));
+            }
+            if (isHex(t.pageBg)) {
+              hasAny = true;
+              root.setAttribute('data-has-page-bg', '1');
+              root.style.setProperty('--sg-page-bg', t.pageBg.trim().toLowerCase());
+            }
+            if (isHex(t.tableHeaderBg)) {
+              hasAny = true;
+              root.setAttribute('data-has-table-head', '1');
+              root.style.setProperty('--sg-table-head-bg', t.tableHeaderBg.trim().toLowerCase());
+            }
+            if (hasAny) root.setAttribute('data-custom-theme', '1');
+          } else if (meta) {
+            meta.setAttribute('content', isDark ? '#1a1a1a' : '#e11d48');
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/index-D6lFqr2P.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-C6k2yrW9.css">
   <link rel="manifest" href="./manifest.webmanifest"></head>
   <body class="bg-[#f4f7f6] text-slate-900 dark:bg-[#1a1a1a] dark:text-zinc-100 antialiased">
     <div id="root"></div>

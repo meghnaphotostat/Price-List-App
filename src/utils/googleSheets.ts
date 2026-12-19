@@ -429,10 +429,13 @@ function parseRemoteAppConfig(raw: unknown): RemoteAppConfig | null {
     typeof obj.autoRefreshSeconds === 'number' && Number.isFinite(obj.autoRefreshSeconds)
       ? Math.max(0, Math.min(3600, Math.round(obj.autoRefreshSeconds)))
       : undefined;
+  const rawScriptCandidate =
+    typeof obj.appsScriptUrl === 'string' ? obj.appsScriptUrl.trim() : '';
   const appsScriptUrl =
-    typeof obj.appsScriptUrl === 'string' &&
-    /^https:\/\/script\.google(usercontent)?\.com\//i.test(obj.appsScriptUrl.trim())
-      ? obj.appsScriptUrl.trim()
+    rawScriptCandidate &&
+    /^https:\/\/script\.google(usercontent)?\.com\//i.test(rawScriptCandidate) &&
+    !/\/dev(?:\/|$|\?)/i.test(rawScriptCandidate)
+      ? rawScriptCandidate
       : undefined;
   const scriptVersion =
     typeof obj.scriptVersion === 'number' && Number.isFinite(obj.scriptVersion)
@@ -578,7 +581,7 @@ export async function mutateAppsScriptRow(
 
 export async function fetchRemoteAppConfigFast(
   appsScriptUrl: string,
-  timeoutMs = 5000
+  timeoutMs = 9000
 ): Promise<RemoteAppConfig | null> {
   const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
   const separator = url.includes('?') ? '&' : '?';

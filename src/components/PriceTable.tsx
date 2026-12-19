@@ -340,7 +340,7 @@ export const PriceTable: React.FC<PriceTableProps> = ({
 
   return (
     <>
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-3.5 items-start">
+      <div className="animate-soft-enter grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-3.5 items-start">
         {companyTables.map((company) => {
           const sizeCellFirst = !company.hasImage && !company.hasQuality;
           const section = company.sections[0];
@@ -351,7 +351,7 @@ export const PriceTable: React.FC<PriceTableProps> = ({
             <section
               key={company.key}
               aria-label={`${company.productName}${categoryName ? ` ${categoryName}` : ''}`}
-              className="animate-fade-up bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 overflow-hidden"
+              className="sg-card-2d bg-white dark:bg-[#222222] rounded-xl border border-slate-300/90 dark:border-zinc-700 overflow-hidden"
             >
               {/* Structured Table Head: Company (item_name) + Category (main) + Menu */}
               <div className="sg-card-header px-4 py-2 sm:py-2.5 bg-gradient-to-r from-rose-600 to-rose-500 dark:from-rose-700 dark:to-rose-600 text-white border-b border-rose-700/40 dark:border-rose-800 space-y-0.5 sm:space-y-1">

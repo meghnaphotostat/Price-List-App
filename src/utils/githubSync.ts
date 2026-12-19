@@ -10,13 +10,30 @@ export interface GitHubSyncSettings {
   token: string; // Fine-grained PAT stored ONLY in owner's browser localStorage
 }
 
+export function normalizeGitHubRepo(raw: string): string {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  s = s.replace(/[?#].*$/, '').trim();
+  s = s.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+  const ghPagesMatch = s.match(/^([^/\s]+)\.github\.io\/([^/\s]+)/i);
+  if (ghPagesMatch) {
+    return `${ghPagesMatch[1]}/${ghPagesMatch[2].replace(/\.git$/i, '')}`;
+  }
+  s = s.replace(/^github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  const parts = s.split('/').filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]}/${parts[1].replace(/\.git$/i, '')}`;
+  }
+  return s;
+}
+
 export function loadGitHubSyncSettings(): GitHubSyncSettings {
   try {
     const raw = localStorage.getItem(GITHUB_SYNC_KEY);
     if (!raw) return { repo: '', branch: 'main', token: '' };
     const parsed = JSON.parse(raw) as Partial<GitHubSyncSettings>;
     return {
-      repo: typeof parsed.repo === 'string' ? parsed.repo.trim() : '',
+      repo: typeof parsed.repo === 'string' ? normalizeGitHubRepo(parsed.repo) : '',
       branch: typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch.trim() : 'main',
       token: typeof parsed.token === 'string' ? parsed.token.trim() : '',
     };
@@ -28,7 +45,7 @@ export function loadGitHubSyncSettings(): GitHubSyncSettings {
 export function saveGitHubSyncSettings(settings: GitHubSyncSettings): void {
   try {
     const clean: GitHubSyncSettings = {
-      repo: settings.repo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, ''),
+      repo: normalizeGitHubRepo(settings.repo),
       branch: settings.branch.trim() || 'main',
       token: settings.token.trim(),
     };
@@ -134,11 +151,7 @@ export async function publishStoreConfigToGitHub(
   config: SheetConfig,
   commitMessage = 'Update live store-config.json (shop & security settings)'
 ): Promise<{ updatedFiles: string[] }> {
-  const repo = settings.repo
-    .trim()
-    .replace(/^https?:\/\/github\.com\//i, '')
-    .replace(/\.git$/i, '')
-    .replace(/\/+$/, '');
+  const repo = normalizeGitHubRepo(settings.repo);
   const branch = settings.branch.trim() || 'main';
   const token = settings.token.trim();
 
@@ -198,11 +211,7 @@ export async function publishPwaBrandingToGitHub(
   fallbackShopName: string,
   themeColor = '#e11d48'
 ): Promise<{ updatedFiles: string[] }> {
-  const repo = settings.repo
-    .trim()
-    .replace(/^https?:\/\/github\.com\//i, '')
-    .replace(/\.git$/i, '')
-    .replace(/\/+$/, '');
+  const repo = normalizeGitHubRepo(settings.repo);
   const branch = settings.branch.trim() || 'main';
   const token = settings.token.trim();
 

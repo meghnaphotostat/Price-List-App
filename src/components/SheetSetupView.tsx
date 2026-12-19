@@ -60,6 +60,7 @@ import {
   GitHubSyncSettings,
   isGitHubSyncConfigured,
   loadGitHubSyncSettings,
+  normalizeGitHubRepo,
   publishPwaBrandingToGitHub,
   publishStoreConfigToGitHub,
   saveGitHubSyncSettings,
@@ -874,11 +875,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
 
   const handleSaveGitHubSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanedRepo = ghSettings.repo
-      .trim()
-      .replace(/^https?:\/\/github\.com\//i, '')
-      .replace(/\.git$/i, '')
-      .replace(/\/+$/, '');
+    const cleanedRepo = normalizeGitHubRepo(ghSettings.repo);
     const next: GitHubSyncSettings = {
       repo: cleanedRepo,
       branch: ghSettings.branch.trim() || 'main',
@@ -1130,6 +1127,16 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       draft.sheetUrl.trim() !== config.sheetUrl.trim() ||
       draft.sheetTabName.trim() !== config.sheetTabName.trim();
 
+    if (
+      draft.mode === 'apps_script' &&
+      /\/dev(?:\/|$|\?)/i.test(draft.appsScriptUrl.trim())
+    ) {
+      onNotify(
+        'এটি প্রাইভেট /dev টেস্ট লিংক — সব ডিভাইসে কাজ করবে না! Deploy → Web App থেকে /exec লিংকটি বসান।'
+      );
+      return;
+    }
+
     if (sourceChanged) {
       // First push the NEW Apps Script URL through the current active bridge (v5 -> GitHub docs/store-config.json)
       if (isMainShop && isOnline && draft.mode === 'apps_script' && draft.appsScriptUrl.trim()) {
@@ -1331,14 +1338,18 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                     ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                     : serverStatus && serverStatus.scriptVersion >= 2
                       ? 'bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200'
-                      : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                      : serverStatus && serverStatus.scriptVersion === 1
+                        ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                        : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
                 }`}
               >
                 {serverStatus && serverStatus.scriptVersion >= 5
                   ? `Apps Script: চালু (v${serverStatus.scriptVersion})`
                   : serverStatus && serverStatus.scriptVersion >= 2
                     ? `Apps Script: পুরোনো (v${serverStatus.scriptVersion})`
-                    : 'Apps Script: পুরোনো (v1)'}
+                    : serverStatus && serverStatus.scriptVersion === 1
+                      ? 'Apps Script: পুরোনো (v1)'
+                      : 'Apps Script: যাচাই হচ্ছে...'}
               </span>
               <span
                 className={`px-2 py-0.5 rounded-md ${
@@ -1356,7 +1367,10 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
             </div>
           </div>
 
-          {(!serverStatus || serverStatus.scriptVersion < 5) && (
+          {serverStatus &&
+            serverStatus.reachable &&
+            serverStatus.scriptVersion > 0 &&
+            serverStatus.scriptVersion < 5 && (
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
               <span>
                 <strong>⚠️ আপনার Google Sheet-এ এখনো পুরোনো স্ক্রিপ্ট চলছে।</strong> যেকোনো ফোন/পিসি থেকে পিন, রঙ, নাম ও Apps Script লিংক রিয়েল-টাইমে মূল GitHub ফাইল ও সব ডিভাইসে আপডেট করতে নতুন <strong>Apps Script v5</strong> পেস্ট করে <strong>setupSheet → Manage deployments → Edit → New version → Deploy</strong> করুন।
@@ -2742,7 +2756,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                       type="text"
                       value={ghSettings.repo}
                       onChange={(e) => setGhSettings((p) => ({ ...p, repo: e.target.value }))}
-                      placeholder="username/repo-name"
+                      placeholder="username/repo-name (বা .github.io লিংক)"
                       className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
                     />
                     <input
@@ -3127,8 +3141,8 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
               <div className="font-bold">নতুন / পুরোনো Google Sheet ১-ক্লিকে অটো রেডি ও আপগ্রেড করুন (Apps Script v5):</div>
               <div>১. নিচ থেকে <strong>Apps Script v5 কোড কপি করুন</strong> এবং শিটের <strong>Extensions → Apps Script</strong>-এ পেস্ট করে Save করুন।</div>
               <div>২. ফাংশন লিস্ট থেকে <strong>setupSheet</strong> সিলেক্ট করে <strong>Run</strong> চাপুন — এতে <strong>Products</strong> হেডার ও <strong>AppSettings</strong> (নাম, ঠিকানা, রঙ/theme, অ্যাপের নাম, Apps Script লিংক ও অ্যাডমিন পিন — রিকভারি পিন ছাড়া) অটো তৈরি ও আপগ্রেড হবে।</div>
-              <div>৩. <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong> (বা নতুন শিটে New deployment → Web app → Anyone) করুন।</div>
-              <div>৪. এরপর <strong>AppSettings</strong> ট্যাবের <strong>githubRepo</strong>, <strong>githubBranch</strong> ও <strong>githubToken</strong> ঘরে একবার তথ্য পেস্ট করুন (টোকেন গোপনে সেভ হয়ে ঘরটি অটো <strong>SAVED_SECURELY</strong> হবে এবং GitHub-এ অটো Push চালু হবে)।</div>
+              <div>৩. <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong> করে পাওয়া <strong>/exec</strong> লিংকটি ব্যবহার করুন (কখনো <strong>/dev</strong> লিংক বসাবেন না)।</div>
+              <div>৪. এরপর <strong>AppSettings</strong> ট্যাবের <strong>githubRepo</strong> ঘরে <strong>username/repo-name</strong> (যেমন: meghnaphotostat/Price-List-App), <strong>githubBranch</strong> ঘরে <strong>main</strong> ও <strong>githubToken</strong> ঘরে একবার Token পেস্ট করুন — টোকেন গোপনে সেভ হয়ে ঘরটি অটো <strong>SAVED_SECURELY</strong> হবে এবং GitHub-এ অটো Push চালু হবে!</div>
             </div>
             <div className="flex flex-wrap gap-2">
               <button

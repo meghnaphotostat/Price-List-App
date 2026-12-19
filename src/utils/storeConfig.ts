@@ -45,7 +45,13 @@ export function isAllowedAppsScriptUrl(raw: string): boolean {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
     const host = parsed.hostname.toLowerCase();
-    return host === 'script.google.com' || host === 'script.googleusercontent.com';
+    if (host !== 'script.google.com' && host !== 'script.googleusercontent.com') {
+      return false;
+    }
+    if (host === 'script.google.com' && /\/dev(?:\/|$)/i.test(parsed.pathname)) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }

@@ -2,7 +2,7 @@ import { jsPDF } from 'jspdf';
 import { EstimateLine, SheetConfig } from '../types/pricelist';
 import { convertToBnDigit, formatTaka } from './searchEngine';
 
-export type PaperSize = 'a4' | 'a5' | 'pos80';
+export type PaperSize = 'mobile' | 'a4' | 'a5' | 'pos80';
 
 const PAGE_W = 1240;
 const PAGE_H = 1754;
@@ -323,10 +323,228 @@ function buildPos80ReceiptPdf(
   return { file, blob, fileName };
 }
 
+function buildMobileSharePdf(
+  lines: EstimateLine[],
+  config: SheetConfig,
+  dateStr: string,
+  timeStr: string,
+  fileName: string
+): { file: File; blob: Blob; fileName: string } {
+  // 105mm wide mobile portrait memo (half A4 width, auto-fit height) — razor-sharp & readable on phones without zooming
+  const W = 840;
+  const PAD = 34;
+  const INNER_W = W - PAD * 2;
+  const accent =
+    config.theme?.primary && /^#[0-9a-fA-F]{6}$/.test(config.theme.primary.trim())
+      ? config.theme.primary.trim()
+      : '#e11d48';
+
+  const shopName = config.shopName?.trim() || 'সুজন গার্মেন্টস';
+  const shopOwner = config.shopOwner?.trim() || '';
+  const shopAddress = config.shopAddress?.trim() || '';
+
+  const netTotal = lines.reduce(
+    (acc, line) => acc + Math.round(line.qty * line.unitPrice * 100) / 100,
+    0
+  );
+  const totalPieces = lines.reduce(
+    (acc, line) => acc + (line.unit === 'dozen' ? line.qty * 12 : line.qty),
+    0
+  );
+
+  const measureCanvas = document.createElement('canvas');
+  measureCanvas.width = W;
+  measureCanvas.height = 100;
+  const mCtx = measureCanvas.getContext('2d');
+  if (!mCtx) throw new Error('ক্যানভাস তৈরি করা যায়নি');
+
+  let headerH = 98;
+  if (shopOwner) headerH += 30;
+  if (shopAddress) headerH += 28;
+  headerH += 64;
+
+  const itemLayouts = lines.map((line, idx) => {
+    mCtx.font = `700 26px ${FONT_FAMILY}`;
+    const titleLines = wrapTextLines(
+      mCtx,
+      `${convertToBnDigit(idx + 1)}. ${line.itemName}`,
+      INNER_W - 210
+    );
+    const details = [line.quality ? line.quality : '', line.size ? `সাইজ ${line.size}` : '']
+      .filter(Boolean)
+      .join(' · ');
+    const blockH = Math.max(82, titleLines.length * 34 + (details ? 28 : 0) + 28);
+    return { line, titleLines, details, blockH };
+  });
+
+  const bodyH = itemLayouts.reduce((s, item) => s + item.blockH, 0);
+  const footerH = 192;
+  const totalH = Math.max(640, headerH + bodyH + footerH);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = totalH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('ক্যানভাস তৈরি করা যায়নি');
+
+  // Crisp 2D card frame
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, W, totalH);
+  ctx.fillStyle = '#ffffff';
+  drawRoundedRect(ctx, 16, 16, W - 32, totalH - 32, 20);
+  ctx.fill();
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Brand top bar
+  ctx.fillStyle = accent;
+  drawRoundedRect(ctx, 16, 16, W - 32, 18, 12);
+  ctx.fill();
+  ctx.fillRect(16, 24, W - 32, 10);
+
+  let y = 56;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = accent;
+  ctx.font = `700 40px ${FONT_FAMILY}`;
+  ctx.fillText(shopName, W / 2, y);
+  y += 50;
+
+  if (shopOwner) {
+    ctx.fillStyle = '#334155';
+    ctx.font = `600 20px ${FONT_FAMILY}`;
+    ctx.fillText(shopOwner, W / 2, y);
+    y += 28;
+  }
+  if (shopAddress) {
+    ctx.fillStyle = '#475569';
+    ctx.font = `500 19px ${FONT_FAMILY}`;
+    ctx.fillText(shopAddress, W / 2, y);
+    y += 28;
+  }
+
+  y += 10;
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(PAD, y);
+  ctx.lineTo(W - PAD, y);
+  ctx.stroke();
+  y += 18;
+
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `700 22px ${FONT_FAMILY}`;
+  ctx.textAlign = 'left';
+  ctx.fillText('ক্যাশ মেমো / দর হিসাব', PAD, y + 10);
+  ctx.fillStyle = '#475569';
+  ctx.font = `600 19px ${FONT_FAMILY}`;
+  ctx.textAlign = 'right';
+  ctx.fillText(`${dateStr} · ${timeStr}`, W - PAD, y + 10);
+  y += 38;
+
+  itemLayouts.forEach(({ line, titleLines, details, blockH }, idx) => {
+    ctx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f1f5f9';
+    ctx.fillRect(PAD - 8, y, INNER_W + 16, blockH);
+
+    const unitLabel = line.unit === 'dozen' ? 'ডজন' : 'পিস';
+    const lineTotal = Math.round(line.qty * line.unitPrice * 100) / 100;
+
+    let rowY = y + 16;
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#0f172a';
+    ctx.font = `700 25px ${FONT_FAMILY}`;
+    for (const tl of titleLines) {
+      ctx.fillText(tl, PAD + 4, rowY);
+      rowY += 32;
+    }
+
+    if (details) {
+      ctx.fillStyle = '#475569';
+      ctx.font = `500 20px ${FONT_FAMILY}`;
+      ctx.fillText(details, PAD + 4, rowY + 1);
+      rowY += 26;
+    }
+
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = accent;
+    ctx.font = `700 27px ${FONT_FAMILY}`;
+    ctx.fillText(formatTaka(lineTotal), W - PAD - 4, y + 18);
+
+    ctx.fillStyle = '#475569';
+    ctx.font = `600 19px ${FONT_FAMILY}`;
+    ctx.fillText(
+      `${convertToBnDigit(line.qty)} ${unitLabel} × ${formatTaka(line.unitPrice)}`,
+      W - PAD - 4,
+      y + 52
+    );
+
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(PAD - 8, y + blockH);
+    ctx.lineTo(W - PAD + 8, y + blockH);
+    ctx.stroke();
+
+    y += blockH;
+  });
+
+  y += 22;
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#334155';
+  ctx.font = `600 21px ${FONT_FAMILY}`;
+  ctx.textAlign = 'left';
+  ctx.fillText('মোট আইটেম ও পরিমাণ', PAD + 4, y + 12);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `700 21px ${FONT_FAMILY}`;
+  ctx.fillText(
+    `${convertToBnDigit(lines.length)} টি (${convertToBnDigit(Math.round(totalPieces))} পিস)`,
+    W - PAD - 4,
+    y + 12
+  );
+  y += 42;
+
+  drawRoundedRect(ctx, PAD, y, INNER_W, 74, 14);
+  ctx.fillStyle = accent;
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `700 26px ${FONT_FAMILY}`;
+  ctx.textAlign = 'left';
+  ctx.fillText('সর্বমোট বিল', PAD + 24, y + 37);
+  ctx.font = `700 32px ${FONT_FAMILY}`;
+  ctx.textAlign = 'right';
+  ctx.fillText(formatTaka(netTotal), W - PAD - 24, y + 37);
+  y += 102;
+
+  ctx.fillStyle = '#64748b';
+  ctx.font = `500 18px ${FONT_FAMILY}`;
+  ctx.textAlign = 'center';
+  ctx.fillText('ধন্যবাদ — আবার আসবেন', W / 2, y);
+
+  const widthMm = 105;
+  const heightMm = Math.max(120, Math.ceil((totalH / W) * widthMm));
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: [widthMm, heightMm],
+    compress: true,
+  });
+  const imgData = canvas.toDataURL('image/jpeg', 0.93);
+  doc.addImage(imgData, 'JPEG', 0, 0, widthMm, heightMm, undefined, 'FAST');
+
+  const blob = doc.output('blob');
+  const file = new File([blob], fileName, { type: 'application/pdf' });
+  return { file, blob, fileName };
+}
+
 export async function generateMemoPdfFile(
   lines: EstimateLine[],
   config: SheetConfig,
-  paperSize: PaperSize = 'a4'
+  paperSize: PaperSize = 'mobile'
 ): Promise<{ file: File; blob: Blob; fileName: string }> {
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     try {
@@ -348,8 +566,11 @@ export async function generateMemoPdfFile(
   });
 
   const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const fileName = `Cash-Memo-${paperSize.toUpperCase()}-${stamp}.pdf`;
+  const fileName = `Cash-Memo-${paperSize === 'mobile' ? 'Mobile' : paperSize.toUpperCase()}-${stamp}.pdf`;
 
+  if (paperSize === 'mobile') {
+    return buildMobileSharePdf(lines, config, dateStr, timeStr, fileName);
+  }
   if (paperSize === 'pos80') {
     return buildPos80ReceiptPdf(lines, config, dateStr, timeStr, fileName);
   }
