@@ -18,8 +18,13 @@ import {
   PriceRow,
   SearchHistoryEntry,
   SheetConfig,
+  SheetSchemaInfo,
 } from './types/pricelist';
-import { fetchFromGoogleSheet, mutateAppsScriptRow } from './utils/googleSheets';
+import {
+  fetchGoogleSheetBundle,
+  inferSheetSchemaFromRows,
+  mutateAppsScriptRow,
+} from './utils/googleSheets';
 import {
   compareQualities,
   convertToBnDigit,
@@ -46,6 +51,7 @@ const DEFAULT_APPS_SCRIPT_URL =
 interface PendingMutation {
   action: 'addPrice' | 'editPrice';
   row: PriceRow;
+  originalRow?: PriceRow;
 }
 
 function loadPendingMutations(): PendingMutation[] {
@@ -173,6 +179,9 @@ function loadSavedPopular(): Record<string, SearchHistoryEntry> {
 export default function App() {
   const [config, setConfig] = useState<SheetConfig>(loadSavedConfig);
   const [rows, setRows] = useState<PriceRow[]>(loadSavedRows);
+  const [sheetSchema, setSheetSchema] = useState<SheetSchemaInfo>(() =>
+    inferSheetSchemaFromRows(loadSavedRows())
+  );
   const [estimateLines, setEstimateLines] = useState<EstimateLine[]>(loadSavedEstimate);
   const [popularCounts, setPopularCounts] = useState<Record<string, SearchHistoryEntry>>(loadSavedPopular);
   const lastRecordedQueryRef = useRef<string>('');
@@ -210,6 +219,10 @@ export default function App() {
   useEffect(() => {
     configRef.current = config;
   }, [config]);
+  const rowsRef = useRef<PriceRow[]>(rows);
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
   const [isSettingsUnlocked, setIsSettingsUnlocked] = useState(false);
   const [unlockedRole, setUnlockedRole] = useState<{ isMaster: boolean; label: string }>({
     isMaster: false,
@@ -275,7 +288,12 @@ export default function App() {
     for (let i = 0; i < queue.length; i++) {
       const item = queue[i];
       try {
-        await mutateAppsScriptRow(targetConfig.appsScriptUrl, item.action, item.row);
+        await mutateAppsScriptRow(
+          targetConfig.appsScriptUrl,
+          item.action,
+          item.row,
+          item.originalRow
+        );
         syncedCount++;
       } catch {
         remaining.push(...queue.slice(i));
@@ -292,22 +310,24 @@ export default function App() {
       targetConfig: SheetConfig = configRef.current,
       silent = false,
       customOnlineToast?: string
-    ) => {
+    ): Promise<boolean> => {
       if (targetConfig.mode === 'demo') {
         setLastError(null);
+        setSheetSchema(inferSheetSchemaFromRows(rowsRef.current));
         if (!silent) showToast('লোকাল ডাটা প্রস্তুত আছে');
-        return;
+        return true;
       }
       if (!navigator.onLine) {
         if (!silent) showToast('অফলাইন — সংরক্ষিত সব ডাটা দেখানো হচ্ছে');
-        return;
+        return false;
       }
 
       setIsSyncing(true);
       try {
         const uploaded = await flushPendingMutations(targetConfig);
-        const fetched = await fetchFromGoogleSheet(targetConfig);
+        const { rows: fetched, schema } = await fetchGoogleSheetBundle(targetConfig);
         setRows(fetched);
+        setSheetSchema(schema);
         setLastError(null);
         const nowStr = new Date().toLocaleTimeString('bn-BD', {
           hour: '2-digit',
@@ -326,10 +346,12 @@ export default function App() {
             );
           }
         }
+        return true;
       } catch (err) {
         const message = err instanceof Error ? err.message : 'গুগল শিট থেকে ডাটা আনা যায়নি';
         setLastError(message);
         if (!silent) showToast(message);
+        return false;
       } finally {
         setIsSyncing(false);
       }
@@ -694,24 +716,30 @@ export default function App() {
     showToast(`${toastDesc} দর হিসাবে যোগ হয়েছে`);
   };
 
-  const handleSaveEntry = async (row: PriceRow, isEdit: boolean) => {
+  const handleSaveEntry = async (
+    row: PriceRow,
+    isEdit: boolean,
+    originalRow?: PriceRow
+  ) => {
     const action = isEdit ? 'editPrice' : 'addPrice';
     let savedOffline = false;
+    const isAppsScript =
+      config.mode === 'apps_script' && Boolean(config.appsScriptUrl.trim());
 
-    if (config.mode === 'apps_script' && config.appsScriptUrl.trim()) {
+    if (isAppsScript) {
       if (!navigator.onLine) {
         const queue = loadPendingMutations();
-        queue.push({ action, row });
+        queue.push({ action, row, originalRow });
         savePendingMutations(queue);
         setPendingSyncCount(queue.length);
         savedOffline = true;
       } else {
         try {
-          await mutateAppsScriptRow(config.appsScriptUrl, action, row);
+          await mutateAppsScriptRow(config.appsScriptUrl, action, row, originalRow);
         } catch (err) {
           if (!navigator.onLine) {
             const queue = loadPendingMutations();
-            queue.push({ action, row });
+            queue.push({ action, row, originalRow });
             savePendingMutations(queue);
             setPendingSyncCount(queue.length);
             savedOffline = true;
@@ -722,16 +750,34 @@ export default function App() {
       }
     }
 
+    const matchId = originalRow?.id || row.id;
     setRows((prev) => {
       if (isEdit) {
-        return prev.map((r) => (r.id === row.id ? row : r));
+        return prev.map((r) => (r.id === matchId ? row : r));
       }
       return [row, ...prev];
     });
+
     if (savedOffline) {
       showToast('অফলাইনে সেভ হয়েছে — অনলাইনে গেলে শিটে অটো আপডেট হবে');
+    } else if (isAppsScript) {
+      // Immediately verify live sheet after write so local rows match Google Sheet 100%
+      const verified = await syncLiveSheet(configRef.current, true);
+      showToast(
+        verified
+          ? isEdit
+            ? 'গুগল শিটে সরাসরি পরিবর্তন ও যাচাই হয়েছে'
+            : 'গুগল শিটে নতুন প্রোডাক্ট সেভ ও যাচাই হয়েছে'
+          : isEdit
+            ? 'গুগল শিটে আপডেট হয়েছে'
+            : 'গুগল শিটে নতুন আইটেম যোগ হয়েছে'
+      );
     } else {
-      showToast(isEdit ? 'দাম আপডেট হয়েছে' : 'নতুন আইটেম যোগ হয়েছে');
+      showToast(
+        isEdit
+          ? 'লোকাল ডাটায় আপডেট হয়েছে (CSV রিড-অনলি মোড)'
+          : 'লোকাল ডাটায় যোগ হয়েছে (CSV রিড-অনলি মোড)'
+      );
     }
   };
 
@@ -919,10 +965,14 @@ export default function App() {
             rowCount={rows.length}
             lastError={lastError}
             isSyncing={isSyncing}
+            isOnline={isOnline}
+            lastSyncedText={lastSyncedText}
             rows={rows}
+            sheetSchema={sheetSchema}
             unlockedLabel={unlockedRole.label || 'অ্যাডমিন'}
             isMasterAdmin={unlockedRole.isMaster}
             onSaveConfig={handleSaveConfig}
+            onVerifySheet={() => syncLiveSheet(configRef.current, true)}
             onDeleteConnection={handleDeleteConnection}
             onResetToDemo={handleResetToDemo}
             onSaveRow={handleSaveEntry}

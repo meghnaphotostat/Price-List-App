@@ -89,13 +89,22 @@ function doPost(e) {
     };
 
     if (action === "editPrice") {
+      var targetId = String(payload.origId !== undefined ? payload.origId : (payload.id || "")).trim();
+      var targetMenu = String(payload.origMenuGroup !== undefined ? payload.origMenuGroup : (payload.menuGroup || "")).trim();
+      var targetComp = String(payload.origCategory !== undefined ? payload.origCategory : (payload.category || "")).trim();
+      var targetSub = String(payload.origItemName !== undefined ? payload.origItemName : (payload.itemName || "")).trim();
+      var targetSize = String(payload.origSize !== undefined ? payload.origSize : (payload.size || "")).trim();
+      var targetQual = String(payload.origQuality !== undefined ? payload.origQuality : (payload.quality || "")).trim();
+
       for (var i = 1; i < data.length; i++) {
         var row = data[i];
-        var matchId = map.id >= 0 && row[map.id] && row[map.id].toString() === String(payload.id || "");
+        var matchId = map.id >= 0 && row[map.id] && row[map.id].toString().trim() === targetId;
         var matchFields =
-          (map.company < 0 || String(row[map.company]).trim() === String(payload.category || "").trim()) &&
-          (map.sub < 0 || String(row[map.sub]).trim() === String(payload.itemName || "").trim()) &&
-          (map.size < 0 || String(row[map.size]).trim() === String(payload.size || "").trim());
+          (map.menu < 0 || !targetMenu || String(row[map.menu]).trim() === targetMenu) &&
+          (map.company < 0 || String(row[map.company]).trim() === targetComp) &&
+          (map.sub < 0 || String(row[map.sub]).trim() === targetSub) &&
+          (map.size < 0 || String(row[map.size]).trim() === targetSize) &&
+          (map.quality < 0 || !targetQual || String(row[map.quality]).trim() === targetQual);
 
         if (matchId || matchFields) {
           var rNum = i + 1;
@@ -109,6 +118,7 @@ function doPost(e) {
           if (map.note >= 0) sheet.getRange(rNum, map.note + 1).setValue(payload.fabricNote || "");
           if (map.image >= 0) sheet.getRange(rNum, map.image + 1).setValue(payload.imageUrl || "");
           if (map.stock >= 0) sheet.getRange(rNum, map.stock + 1).setValue(payload.stockStatus || "available");
+          SpreadsheetApp.flush();
           return ContentService.createTextOutput(JSON.stringify({ status: "success" })).setMimeType(ContentService.MimeType.JSON);
         }
       }
@@ -127,6 +137,7 @@ function doPost(e) {
     if (map.stock >= 0) newRow[map.stock] = payload.stockStatus || "available";
     if (map.id >= 0) newRow[map.id] = payload.id || "";
     sheet.appendRow(newRow);
+    SpreadsheetApp.flush();
 
     return ContentService.createTextOutput(JSON.stringify({ status: "success" }))
       .setMimeType(ContentService.MimeType.JSON);

@@ -72,3 +72,19 @@ export interface SearchHistoryEntry {
   count: number;
   lastAt: number;
 }
+
+export interface SheetSchemaInfo {
+  hasMenu: boolean;
+  hasCompany: boolean;
+  hasSubCategory: boolean;
+  hasSize: boolean;
+  hasDozenPrice: boolean;
+  hasPiecePrice: boolean;
+  hasQuality: boolean;
+  hasNote: boolean;
+  hasImage: boolean;
+  hasStock: boolean;
+  hasId: boolean;
+  columnNames: string[];
+}
+

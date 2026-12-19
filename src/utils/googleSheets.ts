@@ -1,4 +1,4 @@
-import { PriceRow, SheetConfig, StockStatus } from '../types/pricelist';
+import { PriceRow, SheetConfig, SheetSchemaInfo, StockStatus } from '../types/pricelist';
 import { convertToEnDigit, roundMoney } from './searchEngine';
 
 /**
@@ -219,18 +219,8 @@ function objectRecordsToMatrix(records: Record<string, unknown>[]): unknown[][] 
   return [headers, ...rows];
 }
 
-export function matrixToPriceRows(matrixInput: unknown[], lastUpdatedOverride = ''): PriceRow[] {
-  if (!Array.isArray(matrixInput) || matrixInput.length === 0) return [];
-
-  const matrix: unknown[][] =
-    matrixInput[0] && !Array.isArray(matrixInput[0]) && typeof matrixInput[0] === 'object'
-      ? objectRecordsToMatrix(matrixInput as Record<string, unknown>[])
-      : (matrixInput as unknown[][]);
-
-  if (!matrix.length) return [];
-
-  const firstRow = (matrix[0] || []).map((c) => String(c ?? ''));
-  const hasHeader = firstRow.some((cell) => {
+function hasSheetHeaderRow(firstRow: string[]): boolean {
+  return firstRow.some((cell) => {
     const h = normalizeHeader(cell);
     return (
       h.includes('menu') ||
@@ -253,6 +243,70 @@ export function matrixToPriceRows(matrixInput: unknown[], lastUpdatedOverride = 
       h.includes('সাইজ')
     );
   });
+}
+
+export function inferSheetSchemaFromRows(rows: PriceRow[]): SheetSchemaInfo {
+  return {
+    hasMenu: rows.some((r) => Boolean(r.menuGroup.trim())),
+    hasCompany: true,
+    hasSubCategory: rows.some((r) => Boolean(r.itemName.trim())),
+    hasSize: rows.some((r) => Boolean(r.size.trim())),
+    hasDozenPrice: true,
+    hasPiecePrice: true,
+    hasQuality: rows.some((r) => Boolean(r.quality.trim())),
+    hasNote: rows.some((r) => Boolean(r.fabricNote.trim())),
+    hasImage: rows.some((r) => Boolean((r.imageUrl || '').trim())),
+    hasStock: rows.some((r) => r.stockStatus !== 'available'),
+    hasId: false,
+    columnNames: [],
+  };
+}
+
+export function extractSheetSchemaFromMatrix(
+  matrixInput: unknown[],
+  parsedRows: PriceRow[] = []
+): SheetSchemaInfo {
+  const inferred = inferSheetSchemaFromRows(parsedRows);
+  if (!Array.isArray(matrixInput) || matrixInput.length === 0) return inferred;
+
+  const matrix: unknown[][] =
+    matrixInput[0] && !Array.isArray(matrixInput[0]) && typeof matrixInput[0] === 'object'
+      ? objectRecordsToMatrix(matrixInput as Record<string, unknown>[])
+      : (matrixInput as unknown[][]);
+
+  if (!matrix.length) return inferred;
+  const firstRow = (matrix[0] || []).map((c) => String(c ?? '').trim());
+  if (!hasSheetHeaderRow(firstRow)) return inferred;
+
+  const colMap = detectColumnIndices(firstRow);
+  return {
+    hasMenu: colMap.menuCol >= 0 || inferred.hasMenu,
+    hasCompany: colMap.outerGroupCol >= 0,
+    hasSubCategory: colMap.innerItemCol >= 0 || inferred.hasSubCategory,
+    hasSize: colMap.size >= 0 || inferred.hasSize,
+    hasDozenPrice: colMap.dozenPrice >= 0,
+    hasPiecePrice: colMap.piecePrice >= 0,
+    hasQuality: colMap.quality >= 0 || inferred.hasQuality,
+    hasNote: colMap.fabricNote >= 0 || inferred.hasNote,
+    hasImage: colMap.imageUrl >= 0 || inferred.hasImage,
+    hasStock: colMap.stockStatus >= 0 || inferred.hasStock,
+    hasId: colMap.id >= 0,
+    columnNames: firstRow.filter(Boolean),
+  };
+}
+
+export function matrixToPriceRows(matrixInput: unknown[], lastUpdatedOverride = ''): PriceRow[] {
+  if (!Array.isArray(matrixInput) || matrixInput.length === 0) return [];
+
+  const matrix: unknown[][] =
+    matrixInput[0] && !Array.isArray(matrixInput[0]) && typeof matrixInput[0] === 'object'
+      ? objectRecordsToMatrix(matrixInput as Record<string, unknown>[])
+      : (matrixInput as unknown[][]);
+
+  if (!matrix.length) return [];
+
+  const firstRow = (matrix[0] || []).map((c) => String(c ?? ''));
+  const hasHeader = hasSheetHeaderRow(firstRow);
 
   const colMap = hasHeader
     ? detectColumnIndices(firstRow)
@@ -339,7 +393,9 @@ function assertHttpUrl(rawUrl: string, fieldLabel: string): string {
   return parsed.toString();
 }
 
-export async function fetchFromGoogleSheet(config: SheetConfig): Promise<PriceRow[]> {
+export async function fetchGoogleSheetBundle(
+  config: SheetConfig
+): Promise<{ rows: PriceRow[]; schema: SheetSchemaInfo }> {
   if (config.mode === 'apps_script') {
     const scriptUrl = assertHttpUrl(config.appsScriptUrl, 'Apps Script Web App URL');
     const separator = scriptUrl.includes('?') ? '&' : '?';
@@ -365,7 +421,8 @@ export async function fetchFromGoogleSheet(config: SheetConfig): Promise<PriceRo
     if (!rows.length) {
       throw new Error('গুগল শিটে কোনো বৈধ মূল্য তালিকা পাওয়া যায়নি।');
     }
-    return rows;
+    const schema = extractSheetSchemaFromMatrix(rawList, rows);
+    return { rows, schema };
   }
 
   if (config.mode === 'sheet_csv') {
@@ -389,23 +446,44 @@ export async function fetchFromGoogleSheet(config: SheetConfig): Promise<PriceRo
     if (!rows.length) {
       throw new Error('শিটে কোনো আইটেম পাওয়া যায়নি। কলামের নামগুলো সঠিক কিনা দেখুন।');
     }
-    return rows;
+    const schema = extractSheetSchemaFromMatrix(matrix, rows);
+    return { rows, schema };
   }
 
-  return [];
+  return { rows: [], schema: inferSheetSchemaFromRows([]) };
+}
+
+export async function fetchFromGoogleSheet(config: SheetConfig): Promise<PriceRow[]> {
+  const { rows } = await fetchGoogleSheetBundle(config);
+  return rows;
 }
 
 export async function mutateAppsScriptRow(
   appsScriptUrl: string,
   action: 'addPrice' | 'editPrice' | 'deletePrice',
-  rowData: Partial<PriceRow> & { id: string }
+  rowData: Partial<PriceRow> & { id: string },
+  originalRow?: Partial<PriceRow>
 ): Promise<void> {
   const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
   const separator = url.includes('?') ? '&' : '?';
+  const payload =
+    action === 'editPrice' && originalRow
+      ? {
+          action,
+          ...rowData,
+          origId: originalRow.id ?? rowData.id,
+          origMenuGroup: originalRow.menuGroup ?? rowData.menuGroup ?? '',
+          origCategory: originalRow.category ?? rowData.category ?? '',
+          origItemName: originalRow.itemName ?? rowData.itemName ?? '',
+          origSize: originalRow.size ?? rowData.size ?? '',
+          origQuality: originalRow.quality ?? rowData.quality ?? '',
+        }
+      : { action, ...rowData };
+
   const res = await fetch(`${url}${separator}action=${encodeURIComponent(action)}&t=${Date.now()}`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action, ...rowData }),
+    body: JSON.stringify(payload),
     cache: 'no-store',
   });
   const result = await res.json().catch(() => ({}));

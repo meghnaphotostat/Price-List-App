@@ -11,7 +11,7 @@ interface EntryModalProps {
   existingCategories: string[];
   existingQualities: string[];
   onClose: () => void;
-  onSave: (row: PriceRow, isEdit: boolean) => Promise<void>;
+  onSave: (row: PriceRow, isEdit: boolean, originalRow?: PriceRow) => Promise<void>;
 }
 
 export const EntryModal: React.FC<EntryModalProps> = ({
@@ -34,9 +34,11 @@ export const EntryModal: React.FC<EntryModalProps> = ({
   const [imageUrl, setImageUrl] = useState('');
   const [stockStatus, setStockStatus] = useState<StockStatus>('available');
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
+    setErrorMsg(null);
     if (editingRow) {
       setMenuGroup(editingRow.menuGroup || '');
       setCategory(editingRow.category);
@@ -84,19 +86,28 @@ export const EntryModal: React.FC<EntryModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
+    const trimmedCategory = category.trim();
     const trimmedName = itemName.trim();
-    const trimmedSize = convertToEnDigit(size).trim() || 'ফ্রি সাইজ';
+    const trimmedSize = convertToEnDigit(size).trim();
     const dozenPrice = roundMoney(dozenStr);
     const piecePrice = roundMoney(pieceStr);
 
-    if (!trimmedName || (dozenPrice <= 0 && piecePrice <= 0)) return;
+    if (!trimmedCategory) {
+      setErrorMsg('কোম্পানি / প্রোডাক্টের নাম লিখুন');
+      return;
+    }
+    if (dozenPrice <= 0 && piecePrice <= 0) {
+      setErrorMsg('ডজন বা পিস দাম ০-এর বেশি হতে হবে');
+      return;
+    }
 
     setSaving(true);
     try {
       const row: PriceRow = {
         id: editingRow?.id || `PRC-${Date.now().toString(36).toUpperCase()}`,
         menuGroup: menuGroup.trim(),
-        category: category.trim() || 'সাধারণ আইটেম',
+        category: trimmedCategory,
         itemName: trimmedName,
         quality: quality.trim(),
         size: trimmedSize,
@@ -107,8 +118,10 @@ export const EntryModal: React.FC<EntryModalProps> = ({
         stockStatus,
         updatedAt: 'এইমাত্র',
       };
-      await onSave(row, Boolean(editingRow));
+      await onSave(row, Boolean(editingRow), editingRow ?? undefined);
       onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'গুগল শিটে সেভ করা যায়নি');
     } finally {
       setSaving(false);
     }
@@ -137,6 +150,12 @@ export const EntryModal: React.FC<EntryModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
+          {errorMsg && (
+            <div className="px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-semibold text-red-700 dark:text-red-300">
+              {errorMsg}
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
               মেনু / প্রধান গ্রুপ (যেমন: গেঞ্জি, প্যান্ট)
@@ -158,7 +177,7 @@ export const EntryModal: React.FC<EntryModalProps> = ({
 
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              কোম্পানি / প্রোডাক্ট (যেমন: মারজান, কর্নেল গোল্ড, লন্ডন বয়)
+              কোম্পানি / প্রোডাক্ট (যেমন: মারজান, কর্নেল গোল্ড, লন্ডন বয়) *
             </label>
             <input
               type="text"
@@ -177,14 +196,13 @@ export const EntryModal: React.FC<EntryModalProps> = ({
 
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              সাব-ক্যাটাগরি (যেমন: RN, RNS, রং, TAPE, ARABIAN)
+              সাব-ক্যাটাগরি / সাবটাইটেল (প্রয়োজন হলে, না থাকলে ফাঁকা)
             </label>
             <input
               type="text"
               value={itemName}
               onChange={(e) => setItemName(e.target.value)}
-              placeholder="যেমন: RN"
-              required
+              placeholder="যেমন: RN, RNS (অথবা ফাঁকা)"
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
             />
           </div>
@@ -211,14 +229,13 @@ export const EntryModal: React.FC<EntryModalProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                সাইজ
+                সাইজ (ঐচ্ছিক)
               </label>
               <input
                 type="text"
                 value={size}
                 onChange={(e) => setSize(e.target.value)}
-                placeholder="যেমন: 24 বা ML"
-                required
+                placeholder="যেমন: 24 বা ফাঁকা"
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
               />
             </div>

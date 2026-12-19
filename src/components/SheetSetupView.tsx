@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   BookOpen,
   Check,
+  CheckCircle2,
   ChevronDown,
   Code2,
   Copy,
@@ -10,8 +12,11 @@ import {
   Edit3,
   ExternalLink,
   FileSpreadsheet,
+  FolderOpen,
+  Image as ImageIcon,
   KeyRound,
   Lock,
+  Plus,
   PlusCircle,
   RefreshCw,
   RotateCcw,
@@ -19,6 +24,7 @@ import {
   Search,
   Share2,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   Store,
   Trash2,
@@ -26,7 +32,13 @@ import {
 } from 'lucide-react';
 import { APPS_SCRIPT_BACKEND_CODE, buildSampleCsv } from '../data/appsScriptTemplate';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { PriceRow, SheetConfig, SheetMode, StockStatus } from '../types/pricelist';
+import {
+  PriceRow,
+  SheetConfig,
+  SheetMode,
+  SheetSchemaInfo,
+  StockStatus,
+} from '../types/pricelist';
 import { normalizeImageUrl } from '../utils/googleSheets';
 import { buildCustomerShareUrl } from '../utils/storeConfig';
 import {
@@ -39,6 +51,7 @@ import {
 import {
   convertToBnDigit,
   convertToEnDigit,
+  formatTaka,
   roundMoney,
   scoreRowMatch,
 } from '../utils/searchEngine';
@@ -48,13 +61,17 @@ interface SheetSetupViewProps {
   rowCount: number;
   lastError: string | null;
   isSyncing: boolean;
+  isOnline: boolean;
+  lastSyncedText: string;
   rows: PriceRow[];
+  sheetSchema: SheetSchemaInfo;
   unlockedLabel: string;
   isMasterAdmin: boolean;
   onSaveConfig: (next: SheetConfig) => Promise<void>;
+  onVerifySheet: () => Promise<boolean>;
   onDeleteConnection: () => void;
   onResetToDemo: () => void;
-  onSaveRow: (row: PriceRow, isEdit: boolean) => Promise<void>;
+  onSaveRow: (row: PriceRow, isEdit: boolean, originalRow?: PriceRow) => Promise<void>;
   onEditRowModal: (row: PriceRow) => void;
   onLockSettings: () => void;
   onOpenSetupGuide: () => void;
@@ -62,20 +79,30 @@ interface SheetSetupViewProps {
 }
 
 interface RowDraftEdit {
+  size: string;
+  quality: string;
   dozenStr: string;
   pieceStr: string;
+  fabricNote: string;
+  imageUrl: string;
   stockStatus: StockStatus;
 }
+
+type OptionalFieldKey = 'size' | 'quality' | 'note' | 'image' | 'stock';
 
 export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   config,
   rowCount,
   lastError,
   isSyncing,
+  isOnline,
+  lastSyncedText,
   rows,
+  sheetSchema,
   unlockedLabel,
   isMasterAdmin,
   onSaveConfig,
+  onVerifySheet,
   onDeleteConnection,
   onResetToDemo,
   onSaveRow,
@@ -97,15 +124,72 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   const [openAppInfo, setOpenAppInfo] = useState(false);
   const [openSheetConnection, setOpenSheetConnection] = useState(false);
 
+  // Sheet verification state for Edit & New Product panels
+  const [isVerifyingSheet, setIsVerifyingSheet] = useState(false);
+  const [verifiedAtLabel, setVerifiedAtLabel] = useState('');
+  const verifiedOnceRef = useRef(false);
+
+  const runSheetVerification = useCallback(async () => {
+    if (config.mode === 'demo' || !isOnline) return;
+    setIsVerifyingSheet(true);
+    try {
+      const ok = await onVerifySheet();
+      if (ok) {
+        const nowStr = new Date().toLocaleTimeString('bn-BD', {
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        setVerifiedAtLabel(nowStr);
+      }
+    } finally {
+      setIsVerifyingSheet(false);
+    }
+  }, [config.mode, isOnline, onVerifySheet]);
+
+  // Auto-verify live sheet data the first time either product management section is opened
+  useEffect(() => {
+    if ((openPriceEditor || openAddProduct) && !verifiedOnceRef.current) {
+      verifiedOnceRef.current = true;
+      void runSheetVerification();
+    }
+  }, [openPriceEditor, openAddProduct, runSheetVerification]);
+
   // Sync draft when external config changes
   useEffect(() => {
     setDraft(config);
   }, [config]);
 
+  // Inherit single-menu mapping for companies whose partial rows omit column A
+  const companySingleMenuMap = useMemo(() => {
+    const sets = new Map<string, Set<string>>();
+    for (const r of rows) {
+      const comp = r.category.trim();
+      const m = r.menuGroup.trim();
+      if (!comp || !m) continue;
+      let s = sets.get(comp);
+      if (!s) {
+        s = new Set<string>();
+        sets.set(comp, s);
+      }
+      s.add(m);
+    }
+    const out = new Map<string, string>();
+    for (const [comp, s] of sets.entries()) {
+      if (s.size === 1) out.set(comp, Array.from(s)[0]);
+    }
+    return out;
+  }, [rows]);
+
+  const resolveRowMenu = useCallback(
+    (r: PriceRow) =>
+      r.menuGroup.trim() || companySingleMenuMap.get(r.category.trim()) || '',
+    [companySingleMenuMap]
+  );
+
   // Existing autocomplete lists based on live sheet/app data
   const existingMenus = useMemo(
-    () => Array.from(new Set(rows.map((r) => r.menuGroup.trim()).filter(Boolean))),
-    [rows]
+    () => Array.from(new Set(rows.map((r) => resolveRowMenu(r)).filter(Boolean))),
+    [rows, resolveRowMenu]
   );
   const existingCategories = useMemo(
     () => Array.from(new Set(rows.map((r) => r.category.trim()).filter(Boolean))),
@@ -116,42 +200,120 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
     [rows]
   );
 
-  // ── SECTION 1: Quick Product Price Change state ──
+  // ── SECTION 1: Verified Section-wise Product & Price Revision ──
   const [priceSearch, setPriceSearch] = useState('');
-  const [priceCatFilter, setPriceCatFilter] = useState('ALL');
-  const [showAllRows, setShowAllRows] = useState(false);
+  const [priceMenuFilter, setPriceMenuFilter] = useState('ALL');
+  const [expandedCompanies, setExpandedCompanies] = useState<Record<string, boolean>>({});
+  const [selectedSubByCompany, setSelectedSubByCompany] = useState<Record<string, string>>({});
+  const [expandedRowExtras, setExpandedRowExtras] = useState<Record<string, boolean>>({});
   const [rowDrafts, setRowDrafts] = useState<Record<string, RowDraftEdit>>({});
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
 
-  const filteredPriceRows = useMemo(() => {
-    return rows.filter((row) => {
-      if (priceCatFilter !== 'ALL' && row.category.trim() !== priceCatFilter) return false;
-      if (priceSearch.trim() && scoreRowMatch(row, priceSearch) <= 0) return false;
-      return true;
-    });
-  }, [rows, priceCatFilter, priceSearch]);
-
-  const displayedPriceRows = showAllRows
-    ? filteredPriceRows
-    : filteredPriceRows.slice(0, 12);
-
-  const getRowDraft = (row: PriceRow): RowDraftEdit => {
-    return (
-      rowDrafts[row.id] || {
-        dozenStr: String(row.dozenPrice),
-        pieceStr: String(row.piecePrice),
-        stockStatus: row.stockStatus,
+  // Group rows strictly by Menu -> Company -> Subtitle in Google Sheet serial order
+  const groupedCompanies = useMemo(() => {
+    const q = priceSearch.trim();
+    const companyMap = new Map<
+      string,
+      {
+        key: string;
+        menuGroup: string;
+        company: string;
+        subtitlesMap: Map<
+          string,
+          {
+            subtitle: string;
+            label: string;
+            rows: PriceRow[];
+          }
+        >;
+        totalRows: number;
       }
+    >();
+
+    for (const row of rows) {
+      const rowMenu = resolveRowMenu(row);
+      if (priceMenuFilter !== 'ALL' && rowMenu !== priceMenuFilter) continue;
+      if (q && scoreRowMatch(row, q) <= 0) continue;
+
+      const company = row.category.trim() || 'সাধারণ আইটেম';
+      const compKey = `${rowMenu}::${company}`;
+      let compEntry = companyMap.get(compKey);
+      if (!compEntry) {
+        compEntry = {
+          key: compKey,
+          menuGroup: rowMenu,
+          company,
+          subtitlesMap: new Map(),
+          totalRows: 0,
+        };
+        companyMap.set(compKey, compEntry);
+      }
+
+      const rawSub = row.itemName.trim();
+      const subtitle = rawSub && rawSub !== company ? rawSub : '';
+      const subLabel = subtitle || 'মূল তালিকা';
+
+      let subEntry = compEntry.subtitlesMap.get(subtitle);
+      if (!subEntry) {
+        subEntry = {
+          subtitle,
+          label: subLabel,
+          rows: [],
+        };
+        compEntry.subtitlesMap.set(subtitle, subEntry);
+      }
+
+      subEntry.rows.push(row);
+      compEntry.totalRows += 1;
+    }
+
+    return Array.from(companyMap.values()).map((comp) => ({
+      key: comp.key,
+      menuGroup: comp.menuGroup,
+      company: comp.company,
+      totalRows: comp.totalRows,
+      subtitles: Array.from(comp.subtitlesMap.values()),
+    }));
+  }, [rows, priceMenuFilter, priceSearch, resolveRowMenu]);
+
+  const totalMatchedEditRows = useMemo(
+    () => groupedCompanies.reduce((sum, g) => sum + g.totalRows, 0),
+    [groupedCompanies]
+  );
+
+  const buildInitialRowDraft = (row: PriceRow): RowDraftEdit => ({
+    size: row.size,
+    quality: row.quality,
+    dozenStr: String(row.dozenPrice),
+    pieceStr: String(row.piecePrice),
+    fabricNote: row.fabricNote,
+    imageUrl: row.imageUrl || '',
+    stockStatus: row.stockStatus,
+  });
+
+  const getRowDraft = (row: PriceRow): RowDraftEdit =>
+    rowDrafts[row.id] || buildInitialRowDraft(row);
+
+  const isRowDraftDirty = (row: PriceRow, d: RowDraftEdit): boolean => {
+    if (!rowDrafts[row.id]) return false;
+    return (
+      convertToEnDigit(d.size).trim() !== row.size.trim() ||
+      d.quality.trim() !== row.quality.trim() ||
+      roundMoney(d.dozenStr) !== row.dozenPrice ||
+      roundMoney(d.pieceStr) !== row.piecePrice ||
+      d.fabricNote.trim() !== row.fabricNote.trim() ||
+      d.imageUrl.trim() !== (row.imageUrl || '').trim() ||
+      d.stockStatus !== row.stockStatus
     );
   };
 
-  const updateRowDraft = (
+  const updateRowDraftField = (
     row: PriceRow,
-    field: 'dozen' | 'piece' | 'stock',
+    field: keyof RowDraftEdit,
     value: string
   ) => {
     const curr = getRowDraft(row);
-    if (field === 'dozen') {
+    if (field === 'dozenStr') {
       const clean = convertToEnDigit(value).replace(/[^\d.]/g, '');
       const num = roundMoney(clean);
       const nextPiece = num > 0 ? String(Math.round((num / 12) * 100) / 100) : curr.pieceStr;
@@ -159,7 +321,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         ...prev,
         [row.id]: { ...curr, dozenStr: clean, pieceStr: nextPiece },
       }));
-    } else if (field === 'piece') {
+    } else if (field === 'pieceStr') {
       const clean = convertToEnDigit(value).replace(/[^\d.]/g, '');
       const num = roundMoney(clean);
       const nextDozen = num > 0 ? String(Math.round(num * 12 * 100) / 100) : curr.dozenStr;
@@ -167,48 +329,69 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         ...prev,
         [row.id]: { ...curr, pieceStr: clean, dozenStr: nextDozen },
       }));
-    } else {
+    } else if (field === 'stockStatus') {
       setRowDrafts((prev) => ({
         ...prev,
         [row.id]: { ...curr, stockStatus: value as StockStatus },
       }));
+    } else {
+      setRowDrafts((prev) => ({
+        ...prev,
+        [row.id]: { ...curr, [field]: value },
+      }));
     }
   };
 
-  const handleSaveQuickRow = async (row: PriceRow) => {
+  const discardRowDraft = (rowId: string) => {
+    setRowDrafts((prev) => {
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+  };
+
+  const handleSaveInlineRow = async (row: PriceRow) => {
     const d = getRowDraft(row);
     const dozenPrice = roundMoney(d.dozenStr);
     const piecePrice = roundMoney(d.pieceStr);
     if (dozenPrice <= 0 && piecePrice <= 0) {
-      onNotify('দাম অবশ্যই ০-এর বেশি হতে হবে');
+      onNotify('ডজন বা পিস দাম অবশ্যই ০-এর বেশি হতে হবে');
       return;
     }
+
     setSavingRowId(row.id);
     try {
       const updated: PriceRow = {
         ...row,
+        size: convertToEnDigit(d.size).trim(),
+        quality: d.quality.trim(),
         dozenPrice: dozenPrice > 0 ? dozenPrice : Math.round(piecePrice * 12 * 100) / 100,
         piecePrice: piecePrice > 0 ? piecePrice : Math.round((dozenPrice / 12) * 100) / 100,
+        fabricNote: d.fabricNote.trim(),
+        imageUrl: normalizeImageUrl(d.imageUrl),
         stockStatus: d.stockStatus,
         updatedAt: 'এইমাত্র',
       };
-      await onSaveRow(updated, true);
-      setRowDrafts((prev) => {
-        const next = { ...prev };
-        delete next[row.id];
-        return next;
-      });
+      await onSaveRow(updated, true, row);
+      discardRowDraft(row.id);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'দাম সেভ করা যায়নি');
+      onNotify(err instanceof Error ? err.message : 'গুগল শিটে সেভ করা যায়নি');
     } finally {
       setSavingRowId(null);
     }
   };
 
-  // ── SECTION 2: Dedicated Add New Product inline form ──
-  const [newMenu, setNewMenu] = useState(existingMenus[0] || 'গেঞ্জি');
-  const [newCategory, setNewCategory] = useState(existingCategories[0] || 'মারজান');
-  const [newItemName, setNewItemName] = useState('');
+  // ── SECTION 2: Sheet-Section-Aware Add New Product ──
+  const CUSTOM_NEW_SENTINEL = '__CUSTOM_NEW__';
+  const NO_SUB_SENTINEL = '__NO_SUB__';
+
+  const [newMenuChoice, setNewMenuChoice] = useState<string>(() => existingMenus[0] || '');
+  const [newCustomMenu, setNewCustomMenu] = useState('');
+  const [newCompanyChoice, setNewCompanyChoice] = useState<string>('');
+  const [newCustomCompany, setNewCustomCompany] = useState('');
+  const [newSubChoice, setNewSubChoice] = useState<string>('');
+  const [newCustomSub, setNewCustomSub] = useState('');
+
   const [newSize, setNewSize] = useState('');
   const [newDozenStr, setNewDozenStr] = useState('');
   const [newPieceStr, setNewPieceStr] = useState('');
@@ -216,7 +399,165 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   const [newStock, setNewStock] = useState<StockStatus>('available');
   const [newNote, setNewNote] = useState('');
   const [newImageUrl, setNewImageUrl] = useState('');
+  const [fieldOverrides, setFieldOverrides] = useState<Partial<Record<OptionalFieldKey, boolean>>>({});
   const [addingNew, setAddingNew] = useState(false);
+
+  const effectiveNewMenu =
+    newMenuChoice === CUSTOM_NEW_SENTINEL ? newCustomMenu.trim() : newMenuChoice.trim();
+
+  // Companies matching selected Menu
+  const companiesForSelectedMenu = useMemo(() => {
+    const scoped = effectiveNewMenu
+      ? rows.filter((r) => resolveRowMenu(r) === effectiveNewMenu)
+      : rows;
+    const list = Array.from(new Set(scoped.map((r) => r.category.trim()).filter(Boolean)));
+    return list.length > 0 ? list : existingCategories;
+  }, [rows, effectiveNewMenu, resolveRowMenu, existingCategories]);
+
+  // Initialize / keep valid company choice when menu changes
+  useEffect(() => {
+    if (
+      newCompanyChoice !== CUSTOM_NEW_SENTINEL &&
+      (!newCompanyChoice || !companiesForSelectedMenu.includes(newCompanyChoice))
+    ) {
+      setNewCompanyChoice(companiesForSelectedMenu[0] || CUSTOM_NEW_SENTINEL);
+    }
+  }, [companiesForSelectedMenu, newCompanyChoice]);
+
+  const effectiveNewCompany =
+    newCompanyChoice === CUSTOM_NEW_SENTINEL
+      ? newCustomCompany.trim()
+      : newCompanyChoice.trim();
+
+  // Subtitles matching selected (Menu, Company)
+  const subtitlesForSelectedCompany = useMemo(() => {
+    if (!effectiveNewCompany) return { list: [] as string[], hasBlankSub: false };
+    const matched = rows.filter((r) => {
+      if (r.category.trim() !== effectiveNewCompany) return false;
+      if (effectiveNewMenu && resolveRowMenu(r) !== effectiveNewMenu) return false;
+      return true;
+    });
+    const set = new Set<string>();
+    let hasBlankSub = false;
+    for (const r of matched) {
+      const s = r.itemName.trim();
+      if (!s || s === effectiveNewCompany) {
+        hasBlankSub = true;
+      } else {
+        set.add(s);
+      }
+    }
+    return { list: Array.from(set), hasBlankSub };
+  }, [rows, effectiveNewMenu, effectiveNewCompany, resolveRowMenu]);
+
+  // Auto-select valid subtitle when company changes
+  useEffect(() => {
+    if (newCompanyChoice === CUSTOM_NEW_SENTINEL) {
+      if (newSubChoice === '' && !subtitlesForSelectedCompany.hasBlankSub) {
+        setNewSubChoice(CUSTOM_NEW_SENTINEL);
+      }
+      return;
+    }
+    const { list, hasBlankSub } = subtitlesForSelectedCompany;
+    if (
+      newSubChoice === CUSTOM_NEW_SENTINEL ||
+      (newSubChoice === NO_SUB_SENTINEL && hasBlankSub) ||
+      (newSubChoice && list.includes(newSubChoice))
+    ) {
+      return;
+    }
+    if (list.length > 0) {
+      setNewSubChoice(list[0]);
+    } else if (hasBlankSub) {
+      setNewSubChoice(NO_SUB_SENTINEL);
+    } else {
+      setNewSubChoice(CUSTOM_NEW_SENTINEL);
+    }
+  }, [newCompanyChoice, subtitlesForSelectedCompany, newSubChoice]);
+
+  const effectiveNewSub =
+    newSubChoice === CUSTOM_NEW_SENTINEL
+      ? newCustomSub.trim()
+      : newSubChoice === NO_SUB_SENTINEL
+        ? ''
+        : newSubChoice.trim();
+
+  // Existing rows in this exact section (or same company as template if new subtitle)
+  const matchedSectionRows = useMemo(() => {
+    if (!effectiveNewCompany) return [];
+    const exactSection = rows.filter((r) => {
+      if (r.category.trim() !== effectiveNewCompany) return false;
+      if (effectiveNewMenu && resolveRowMenu(r) !== effectiveNewMenu) return false;
+      const rSub = r.itemName.trim();
+      return (rSub === effectiveNewCompany ? '' : rSub) === effectiveNewSub;
+    });
+    if (exactSection.length > 0) return exactSection;
+
+    return rows.filter((r) => {
+      if (r.category.trim() !== effectiveNewCompany) return false;
+      if (effectiveNewMenu && resolveRowMenu(r) !== effectiveNewMenu) return false;
+      return true;
+    });
+  }, [rows, effectiveNewMenu, effectiveNewCompany, effectiveNewSub, resolveRowMenu]);
+
+  // Exact rows in this exact Menu+Company+Subtitle (for duplicate check & preview)
+  const exactSectionRows = useMemo(() => {
+    if (!effectiveNewCompany) return [];
+    return rows.filter((r) => {
+      if (r.category.trim() !== effectiveNewCompany) return false;
+      if (effectiveNewMenu && resolveRowMenu(r) !== effectiveNewMenu) return false;
+      const rSub = r.itemName.trim();
+      return (rSub === effectiveNewCompany ? '' : rSub) === effectiveNewSub;
+    });
+  }, [rows, effectiveNewMenu, effectiveNewCompany, effectiveNewSub, resolveRowMenu]);
+
+  // Detect active fields dynamically from the selected Sheet section & Sheet schema
+  const sectionDefaultFields = useMemo<Record<OptionalFieldKey, boolean>>(() => {
+    if (matchedSectionRows.length > 0) {
+      return {
+        size: matchedSectionRows.some((r) => Boolean(r.size.trim())),
+        quality: matchedSectionRows.some((r) => Boolean(r.quality.trim())),
+        note: matchedSectionRows.some((r) => Boolean(r.fabricNote.trim())),
+        image: matchedSectionRows.some((r) => Boolean((r.imageUrl || '').trim())),
+        stock: matchedSectionRows.some((r) => r.stockStatus !== 'available'),
+      };
+    }
+    return {
+      size: sheetSchema.hasSize,
+      quality: sheetSchema.hasQuality,
+      note: sheetSchema.hasNote,
+      image: sheetSchema.hasImage,
+      stock: sheetSchema.hasStock,
+    };
+  }, [matchedSectionRows, sheetSchema]);
+
+  // Reset manual field overrides whenever the chosen section changes
+  useEffect(() => {
+    setFieldOverrides({});
+  }, [effectiveNewMenu, effectiveNewCompany, effectiveNewSub]);
+
+  const isNewFieldOpen = (k: OptionalFieldKey) =>
+    fieldOverrides[k] !== undefined ? Boolean(fieldOverrides[k]) : sectionDefaultFields[k];
+
+  const toggleNewField = (k: OptionalFieldKey) => {
+    setFieldOverrides((prev) => ({
+      ...prev,
+      [k]: !isNewFieldOpen(k),
+    }));
+  };
+
+  const duplicateInSection = useMemo(() => {
+    if (!effectiveNewCompany) return null;
+    const normSize = convertToEnDigit(newSize).trim().toLowerCase();
+    const normQual = newQuality.trim().toLowerCase();
+    return (
+      exactSectionRows.find(
+        (r) =>
+          r.size.trim().toLowerCase() === normSize &&
+          r.quality.trim().toLowerCase() === normQual
+      ) || null
+    );
+  }, [exactSectionRows, effectiveNewCompany, newSize, newQuality]);
 
   const handleNewDozenChange = (val: string) => {
     const clean = convertToEnDigit(val).replace(/[^\d.]/g, '');
@@ -238,18 +579,24 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
 
   const handleAddNewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedSub = newItemName.trim();
-    const trimmedCat = newCategory.trim();
-    const trimmedSize = convertToEnDigit(newSize).trim() || 'ফ্রি সাইজ';
+    const trimmedCat = effectiveNewCompany;
+    const trimmedSub = effectiveNewSub;
+    const trimmedSize = isNewFieldOpen('size') ? convertToEnDigit(newSize).trim() : '';
     const dozenPrice = roundMoney(newDozenStr);
     const piecePrice = roundMoney(newPieceStr);
 
-    if (!trimmedCat || !trimmedSub) {
-      onNotify('কোম্পানি ও সাব-ক্যাটাগরির নাম লিখুন');
+    if (!trimmedCat) {
+      onNotify('কোম্পানি / প্রোডাক্টের নাম লিখুন বা নির্বাচন করুন');
       return;
     }
     if (dozenPrice <= 0 && piecePrice <= 0) {
       onNotify('ডজন বা পিস দাম লিখুন');
+      return;
+    }
+    if (duplicateInSection) {
+      onNotify(
+        'এই সেকশনে একই সাইজ ইতোমধ্যে আছে — দাম বদলাতে উপরের সংশোধন সেকশন ব্যবহার করুন'
+      );
       return;
     }
 
@@ -257,26 +604,28 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
     try {
       const row: PriceRow = {
         id: `PRC-${Date.now().toString(36).toUpperCase()}`,
-        menuGroup: newMenu.trim(),
+        menuGroup: effectiveNewMenu,
         category: trimmedCat,
         itemName: trimmedSub,
-        quality: newQuality.trim(),
+        quality: isNewFieldOpen('quality') ? newQuality.trim() : '',
         size: trimmedSize,
         dozenPrice: dozenPrice > 0 ? dozenPrice : Math.round(piecePrice * 12 * 100) / 100,
         piecePrice: piecePrice > 0 ? piecePrice : Math.round((dozenPrice / 12) * 100) / 100,
-        fabricNote: newNote.trim(),
-        imageUrl: normalizeImageUrl(newImageUrl),
-        stockStatus: newStock,
+        fabricNote: isNewFieldOpen('note') ? newNote.trim() : '',
+        imageUrl: isNewFieldOpen('image') ? normalizeImageUrl(newImageUrl) : '',
+        stockStatus: isNewFieldOpen('stock') ? newStock : 'available',
         updatedAt: 'এইমাত্র',
       };
       await onSaveRow(row, false);
       setNewSize('');
       setNewDozenStr('');
       setNewPieceStr('');
+      setNewQuality('');
       setNewNote('');
       setNewImageUrl('');
+      setNewStock('available');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'নতুন আইটেম যোগ করা যায়নি');
+      onNotify(err instanceof Error ? err.message : 'গুগল শিটে সেভ করা যায়নি');
     } finally {
       setAddingNew(false);
     }
@@ -493,7 +842,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       </div>
 
       {/* ─────────────────────────────────────────────────────────── */}
-      {/* 1. TOP SECTION: Product Price Change (প্রোডাক্ট দাম পরিবর্তন) */}
+      {/* 1. TOP SECTION: Verified Section-wise Price & Data Revision   */}
       {/* ─────────────────────────────────────────────────────────── */}
       <div className="bg-white dark:bg-[#262626] rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs overflow-hidden">
         <button
@@ -511,7 +860,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                 প্রোডাক্ট দাম ও ডাটা পরিবর্তন
               </h2>
               <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
-                মোট {convertToBnDigit(rowCount)} টি আইটেমের ডজন, পিস ও স্টক আপডেট করুন
+                শিট যাচাই করে সেকশন ও সাবটাইটেল অনুযায়ী যেকোনো ডাটা সরাসরি বদলান
               </p>
             </div>
           </div>
@@ -526,178 +875,515 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         </button>
 
         {openPriceEditor && (
-          <div className="animate-fade-up px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4">
-            {config.mode === 'sheet_csv' && (
-              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-[11px] sm:text-xs text-amber-800 dark:text-amber-200">
-                বর্তমানে CSV রিড-অনলি মোড চলছে — এখানে পরিবর্তন করলে ডিভাইসে দেখাবে; সরাসরি গুগল শিটে সেভ করতে নিচে <strong>Apps Script URL</strong> চালু করুন।
+          <div className="animate-fade-up px-3.5 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-3.5">
+            {/* Live Google Sheet Verification Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-zinc-900/70 border border-slate-200 dark:border-zinc-700/80">
+              <div className="flex items-center gap-2 min-w-0">
+                {isVerifyingSheet || isSyncing ? (
+                  <RefreshCw className="w-4 h-4 text-rose-600 animate-spin shrink-0" />
+                ) : config.mode === 'apps_script' && isOnline && !lastError ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-800 dark:text-zinc-100 truncate">
+                    {isVerifyingSheet || isSyncing
+                      ? 'গুগল শিট থেকে ডাটা যাচাই হচ্ছে...'
+                      : !isOnline
+                        ? 'অফলাইন — সংরক্ষিত ডাটা দেখাচ্ছে (অনলাইনে সিঙ্ক হবে)'
+                        : config.mode === 'apps_script'
+                          ? `শিট যাচাইকৃত · ${convertToBnDigit(groupedCompanies.length)} সেকশন · ${convertToBnDigit(rowCount)} আইটেম`
+                          : config.mode === 'sheet_csv'
+                            ? 'CSV রিড-অনলি মোড (শিটে সরাসরি লিখতে Apps Script চালু করুন)'
+                            : 'লোকাল / স্যাম্পল মোড'}
+                  </div>
+                  {(verifiedAtLabel || lastSyncedText) && config.mode !== 'demo' && (
+                    <div className="text-[10px] text-slate-500 dark:text-zinc-400">
+                      সর্বশেষ যাচাই: {verifiedAtLabel || lastSyncedText}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {config.mode !== 'demo' && (
+                <button
+                  type="button"
+                  disabled={!isOnline || isVerifyingSheet || isSyncing}
+                  onClick={() => void runSheetVerification()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-[11px] font-bold text-slate-700 dark:text-zinc-200 hover:border-rose-400 disabled:opacity-50 shrink-0"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${isVerifyingSheet ? 'animate-spin' : ''}`}
+                  />
+                  পুনরায় যাচাই
+                </button>
+              )}
+            </div>
+
+            {lastError && (
+              <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                {lastError}
               </div>
             )}
 
-        {/* Filter controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <div className="relative sm:col-span-2">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={priceSearch}
-              onChange={(e) => {
-                setPriceSearch(e.target.value);
-                setShowAllRows(false);
-              }}
-              placeholder="দাম বদলাতে নাম বা সাইজ খুঁজুন (যেমন: মারজান, RN, 24)..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-xs sm:text-sm text-slate-900 dark:text-white"
-            />
-          </div>
-          <select
-            value={priceCatFilter}
-            onChange={(e) => {
-              setPriceCatFilter(e.target.value);
-              setShowAllRows(false);
-            }}
-            aria-label="কোম্পানি ফিল্টার"
-            className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-xs sm:text-sm font-semibold text-slate-800 dark:text-white"
-          >
-            <option value="ALL">সব কোম্পানি ({convertToBnDigit(rows.length)})</option>
-            {existingCategories.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Editable row list */}
-        <div className="space-y-2.5">
-          {displayedPriceRows.length === 0 ? (
-            <p className="text-center text-xs text-slate-500 dark:text-zinc-400 py-6">
-              কোনো প্রোডাক্ট পাওয়া যায়নি
-            </p>
-          ) : (
-            displayedPriceRows.map((row) => {
-              const d = getRowDraft(row);
-              const isDirty = Boolean(rowDrafts[row.id]);
-              const isRowSaving = savingRowId === row.id;
-
-              return (
-                <div
-                  key={row.id}
-                  className={`p-3 rounded-xl border transition-colors space-y-2.5 ${
-                    isDirty
-                      ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800'
-                      : 'bg-slate-50/80 dark:bg-zinc-900/50 border-slate-200 dark:border-zinc-700/80'
+            {/* Menu Filter Chips */}
+            {existingMenus.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPriceMenuFilter('ALL')}
+                  className={`px-3 py-1 rounded-full text-xs font-bold transition-colors ${
+                    priceMenuFilter === 'ALL'
+                      ? 'bg-rose-600 text-white shadow-2xs'
+                      : 'bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                        <span className="text-sm font-bold text-slate-900 dark:text-white">
-                          {row.category}
-                        </span>
-                        <span className="text-xs font-semibold text-rose-600 dark:text-rose-400">
-                          {row.itemName}
-                        </span>
-                        <span className="text-xs font-bold text-slate-600 dark:text-zinc-300">
-                          · সাইজ {row.size}
-                        </span>
-                      </div>
-                      {(row.menuGroup || row.quality || row.fabricNote) && (
-                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-                          {[row.menuGroup, row.quality, row.fabricNote]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </p>
-                      )}
-                    </div>
+                  সব মেনু ({convertToBnDigit(rows.length)})
+                </button>
+                {existingMenus.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setPriceMenuFilter(m)}
+                    className={`px-3 py-1 rounded-full text-xs font-bold transition-colors ${
+                      priceMenuFilter === m
+                        ? 'bg-rose-600 text-white shadow-2xs'
+                        : 'bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            )}
 
-                    <button
-                      type="button"
-                      onClick={() => onEditRowModal(row)}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-[11px] font-bold text-slate-700 dark:text-zinc-200 hover:border-rose-400 whitespace-nowrap shrink-0"
+            {/* Search within verified sections */}
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={priceSearch}
+                onChange={(e) => setPriceSearch(e.target.value)}
+                placeholder="কোম্পানি, সাবটাইটেল বা সাইজ খুঁজুন (যেমন: মারজান, RN, 24)..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+              />
+            </div>
+
+            {/* Structured Section / Subtitle Accordions (Never Jumbled) */}
+            {groupedCompanies.length === 0 ? (
+              <p className="text-center text-xs text-slate-500 dark:text-zinc-400 py-6">
+                এই ফিল্টারে কোনো সেকশন বা প্রোডাক্ট পাওয়া যায়নি
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {groupedCompanies.map((comp) => {
+                  const hasSearch = Boolean(priceSearch.trim());
+                  const isOpen =
+                    hasSearch ||
+                    groupedCompanies.length === 1 ||
+                    Boolean(expandedCompanies[comp.key]);
+
+                  const dirtyCount = comp.subtitles.reduce(
+                    (acc, sub) =>
+                      acc +
+                      sub.rows.filter((r) => isRowDraftDirty(r, getRowDraft(r))).length,
+                    0
+                  );
+
+                  const activeSubFilter =
+                    selectedSubByCompany[comp.key] !== undefined
+                      ? selectedSubByCompany[comp.key]
+                      : comp.subtitles.length > 1
+                        ? comp.subtitles[0].subtitle
+                        : '__ALL__';
+
+                  const visibleSubtitles =
+                    hasSearch || activeSubFilter === '__ALL__'
+                      ? comp.subtitles
+                      : comp.subtitles.filter((s) => s.subtitle === activeSubFilter);
+
+                  return (
+                    <div
+                      key={comp.key}
+                      className="rounded-xl border border-slate-200 dark:border-zinc-700/80 bg-slate-50/50 dark:bg-zinc-900/40 overflow-hidden"
                     >
-                      পুরো এডিট
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-12 gap-2 items-end tabular-nums">
-                    <div className="col-span-4">
-                      <label className="block text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-0.5">
-                        ডজন (৳)
-                      </label>
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={d.dozenStr}
-                        onChange={(e) => updateRowDraft(row, 'dozen', e.target.value)}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm font-bold text-rose-600 dark:text-rose-400"
-                      />
-                    </div>
-
-                    <div className="col-span-3">
-                      <label className="block text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-0.5">
-                        পিস (৳)
-                      </label>
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={d.pieceStr}
-                        onChange={(e) => updateRowDraft(row, 'piece', e.target.value)}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm font-bold text-slate-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div className="col-span-3">
-                      <label className="block text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-0.5">
-                        স্টক
-                      </label>
-                      <select
-                        value={d.stockStatus}
-                        onChange={(e) => updateRowDraft(row, 'stock', e.target.value)}
-                        className="w-full px-1.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-[11px] font-semibold text-slate-800 dark:text-white"
-                      >
-                        <option value="available">আছে</option>
-                        <option value="low">কম</option>
-                        <option value="out">শেষ</option>
-                      </select>
-                    </div>
-
-                    <div className="col-span-2">
+                      {/* Company / Section Header */}
                       <button
                         type="button"
-                        disabled={!isDirty || isRowSaving}
-                        onClick={() => void handleSaveQuickRow(row)}
-                        className={`w-full py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                          isDirty
-                            ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs'
-                            : 'bg-slate-200 dark:bg-zinc-700 text-slate-400 dark:text-zinc-500 cursor-not-allowed'
-                        }`}
+                        onClick={() =>
+                          setExpandedCompanies((prev) => ({
+                            ...prev,
+                            [comp.key]: !isOpen,
+                          }))
+                        }
+                        className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left bg-white dark:bg-zinc-900/80 hover:bg-slate-50 dark:hover:bg-zinc-800/70 transition-colors"
                       >
-                        {isRowSaving ? '...' : 'সেভ'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {comp.menuGroup && (
+                              <span className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-[10px] font-bold">
+                                {comp.menuGroup}
+                              </span>
+                            )}
+                            <span className="text-sm font-bold text-slate-900 dark:text-white">
+                              {comp.company}
+                            </span>
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+                              ({convertToBnDigit(comp.totalRows)} টি)
+                            </span>
+                            {dirtyCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200 text-[10px] font-bold">
+                                {convertToBnDigit(dirtyCount)} টি পরিবর্তিত
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+                            সাবটাইটেল: {comp.subtitles.map((s) => s.label).join(' · ')}
+                          </p>
+                        </div>
 
-        {filteredPriceRows.length > 12 && (
-          <button
-            type="button"
-            onClick={() => setShowAllRows((v) => !v)}
-            className="w-full py-2 rounded-xl bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 text-xs font-bold text-slate-700 dark:text-zinc-200 transition-colors"
-          >
-            {showAllRows
-              ? 'সংক্ষিপ্ত তালিকা দেখুন'
-              : `আরও দেখুন (মোট ${convertToBnDigit(filteredPriceRows.length)} টি)`}
-          </button>
-        )}
+                        <ChevronDown
+                          className={`w-4 h-4 text-slate-500 shrink-0 transition-transform duration-200 ${
+                            isOpen ? 'rotate-180 text-rose-600' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {/* Expanded Subtitles & Inline Rows */}
+                      {isOpen && (
+                        <div className="p-2.5 sm:p-3.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-3">
+                          {/* Subtitle Tabs when company has > 1 subtitle */}
+                          {!hasSearch && comp.subtitles.length > 1 && (
+                            <div className="flex flex-wrap gap-1.5 pb-1">
+                              {comp.subtitles.map((sub) => (
+                                <button
+                                  key={sub.subtitle || '__NONE__'}
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedSubByCompany((prev) => ({
+                                      ...prev,
+                                      [comp.key]: sub.subtitle,
+                                    }))
+                                  }
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                                    activeSubFilter === sub.subtitle
+                                      ? 'bg-slate-900 dark:bg-rose-600 text-white'
+                                      : 'bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300'
+                                  }`}
+                                >
+                                  {sub.label} ({convertToBnDigit(sub.rows.length)})
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedSubByCompany((prev) => ({
+                                    ...prev,
+                                    [comp.key]: '__ALL__',
+                                  }))
+                                }
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                                  activeSubFilter === '__ALL__'
+                                    ? 'bg-slate-900 dark:bg-rose-600 text-white'
+                                    : 'bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300'
+                                }`}
+                              >
+                                সব দেখুন
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Subtitle Blocks */}
+                          {visibleSubtitles.map((sub) => {
+                            const sectionUsesSize = sub.rows.some((r) => Boolean(r.size.trim()));
+                            const sectionUsesQuality = sub.rows.some((r) => Boolean(r.quality.trim()));
+                            const sectionUsesNote = sub.rows.some((r) => Boolean(r.fabricNote.trim()));
+                            const sectionUsesImage = sub.rows.some((r) =>
+                              Boolean((r.imageUrl || '').trim())
+                            );
+
+                            return (
+                              <div
+                                key={sub.subtitle || '__MAIN__'}
+                                className="space-y-2"
+                              >
+                                <div className="flex items-center justify-between px-1">
+                                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-700 dark:text-rose-400">
+                                    <FolderOpen className="w-3.5 h-3.5" />
+                                    {sub.label} ({convertToBnDigit(sub.rows.length)} টি)
+                                  </span>
+                                </div>
+
+                                <div className="space-y-2">
+                                  {sub.rows.map((row) => {
+                                    const d = getRowDraft(row);
+                                    const isDirty = isRowDraftDirty(row, d);
+                                    const isRowSaving = savingRowId === row.id;
+                                    const showMoreFields = Boolean(expandedRowExtras[row.id]);
+
+                                    const showSizeInput =
+                                      showMoreFields || sectionUsesSize || Boolean(d.size.trim());
+                                    const showQualityInput =
+                                      showMoreFields || sectionUsesQuality || Boolean(d.quality.trim());
+                                    const showNoteInput =
+                                      showMoreFields || sectionUsesNote || Boolean(d.fabricNote.trim());
+                                    const showImageInput =
+                                      showMoreFields || sectionUsesImage || Boolean(d.imageUrl.trim());
+
+                                    return (
+                                      <div
+                                        key={row.id}
+                                        className={`p-3 rounded-xl border transition-colors space-y-2.5 ${
+                                          isDirty
+                                            ? 'bg-rose-50/60 dark:bg-rose-950/25 border-rose-300 dark:border-rose-700'
+                                            : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700/80'
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                            {row.size ? (
+                                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-xs font-bold text-slate-800 dark:text-zinc-100">
+                                                সাইজ: {row.size}
+                                              </span>
+                                            ) : (
+                                              <span className="text-xs font-bold text-slate-700 dark:text-zinc-200">
+                                                {comp.company}
+                                                {sub.subtitle ? ` · ${sub.subtitle}` : ''}
+                                              </span>
+                                            )}
+                                            {row.quality && (
+                                              <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
+                                                {row.quality}
+                                              </span>
+                                            )}
+                                            <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 tabular-nums">
+                                              ৳{formatTaka(row.dozenPrice)} / ৳{formatTaka(row.piecePrice)}
+                                            </span>
+                                          </div>
+
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setExpandedRowExtras((prev) => ({
+                                                  ...prev,
+                                                  [row.id]: !showMoreFields,
+                                                }))
+                                              }
+                                              className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-[10px] font-bold text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700"
+                                            >
+                                              {showMoreFields ? 'কম ফিল্ড' : '+ সব ফিল্ড'}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => onEditRowModal(row)}
+                                              className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-[10px] font-bold text-slate-700 dark:text-zinc-200 hover:border-rose-400"
+                                            >
+                                              পুরো এডিট
+                                            </button>
+                                          </div>
+                                        </div>
+
+                                        {/* Primary Editable Fields */}
+                                        <div className="grid grid-cols-12 gap-2 items-end tabular-nums">
+                                          {showSizeInput && (
+                                            <div className="col-span-6 sm:col-span-3">
+                                              <label className="block text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-0.5">
+                                                সাইজ
+                                              </label>
+                                              <input
+                                                type="text"
+                                                value={d.size}
+                                                onChange={(e) =>
+                                                  updateRowDraftField(row, 'size', e.target.value)
+                                                }
+                                                placeholder="যেমন: 24/26"
+                                                className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-xs font-bold text-slate-900 dark:text-white"
+                                              />
+                                            </div>
+                                          )}
+
+                                          <div
+                                            className={
+                                              showSizeInput
+                                                ? 'col-span-6 sm:col-span-3'
+                                                : 'col-span-5 sm:col-span-4'
+                                            }
+                                          >
+                                            <label className="block text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-0.5">
+                                              ডজন দাম (৳)
+                                            </label>
+                                            <input
+                                              type="text"
+                                              inputMode="decimal"
+                                              value={d.dozenStr}
+                                              onChange={(e) =>
+                                                updateRowDraftField(row, 'dozenStr', e.target.value)
+                                              }
+                                              className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm font-bold text-rose-600 dark:text-rose-400"
+                                            />
+                                          </div>
+
+                                          <div
+                                            className={
+                                              showSizeInput
+                                                ? 'col-span-6 sm:col-span-3'
+                                                : 'col-span-4 sm:col-span-4'
+                                            }
+                                          >
+                                            <label className="block text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-0.5">
+                                              পিস দাম (৳)
+                                            </label>
+                                            <input
+                                              type="text"
+                                              inputMode="decimal"
+                                              value={d.pieceStr}
+                                              onChange={(e) =>
+                                                updateRowDraftField(row, 'pieceStr', e.target.value)
+                                              }
+                                              className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm font-bold text-slate-900 dark:text-white"
+                                            />
+                                          </div>
+
+                                          <div
+                                            className={
+                                              showSizeInput
+                                                ? 'col-span-6 sm:col-span-3'
+                                                : 'col-span-3 sm:col-span-4'
+                                            }
+                                          >
+                                            <label className="block text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-0.5">
+                                              স্টক
+                                            </label>
+                                            <select
+                                              value={d.stockStatus}
+                                              onChange={(e) =>
+                                                updateRowDraftField(row, 'stockStatus', e.target.value)
+                                              }
+                                              className="w-full px-1.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-[11px] font-semibold text-slate-800 dark:text-white"
+                                            >
+                                              <option value="available">আছে</option>
+                                              <option value="low">কম</option>
+                                              <option value="out">শেষ</option>
+                                            </select>
+                                          </div>
+                                        </div>
+
+                                        {/* Section-active Optional Fields (Quality / Note / Image) */}
+                                        {(showQualityInput || showNoteInput || showImageInput) && (
+                                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                            {showQualityInput && (
+                                              <div>
+                                                <label className="block text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-0.5">
+                                                  কোয়ালিটি
+                                                </label>
+                                                <input
+                                                  type="text"
+                                                  list="setup-quality-list"
+                                                  value={d.quality}
+                                                  onChange={(e) =>
+                                                    updateRowDraftField(row, 'quality', e.target.value)
+                                                  }
+                                                  placeholder="যেমন: ১নং"
+                                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                                                />
+                                              </div>
+                                            )}
+
+                                            {showNoteInput && (
+                                              <div>
+                                                <label className="block text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-0.5">
+                                                  বিবরণ / কাপড়
+                                                </label>
+                                                <input
+                                                  type="text"
+                                                  value={d.fabricNote}
+                                                  onChange={(e) =>
+                                                    updateRowDraftField(
+                                                      row,
+                                                      'fabricNote',
+                                                      e.target.value
+                                                    )
+                                                  }
+                                                  placeholder="যেমন: ১০০% সুতি"
+                                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                                                />
+                                              </div>
+                                            )}
+
+                                            {showImageInput && (
+                                              <div>
+                                                <label className="block text-[10px] font-bold text-slate-500 dark:text-zinc-400 mb-0.5">
+                                                  ছবি লিংক (Drive / URL)
+                                                </label>
+                                                <input
+                                                  type="url"
+                                                  value={d.imageUrl}
+                                                  onChange={(e) =>
+                                                    updateRowDraftField(row, 'imageUrl', e.target.value)
+                                                  }
+                                                  placeholder="https://drive.google.com/..."
+                                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                                                />
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+
+                                        {/* Direct Save & Cancel Bar when modified */}
+                                        {isDirty && (
+                                          <div className="flex items-center justify-end gap-2 pt-1">
+                                            <button
+                                              type="button"
+                                              disabled={isRowSaving}
+                                              onClick={() => discardRowDraft(row.id)}
+                                              className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-zinc-800 text-xs font-bold text-slate-700 dark:text-zinc-300"
+                                            >
+                                              বাতিল
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={isRowSaving}
+                                              onClick={() => void handleSaveInlineRow(row)}
+                                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs disabled:opacity-60"
+                                            >
+                                              <Save className="w-3.5 h-3.5" />
+                                              {isRowSaving
+                                                ? 'শিটে সেভ হচ্ছে...'
+                                                : config.mode === 'apps_script'
+                                                  ? 'শিটে সরাসরি সেভ করুন'
+                                                  : 'সেভ করুন'}
+                                            </button>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {totalMatchedEditRows > 0 && (
+              <p className="text-[11px] text-center text-slate-500 dark:text-zinc-400">
+                মোট {convertToBnDigit(groupedCompanies.length)} টি কোম্পানি ·{' '}
+                {convertToBnDigit(totalMatchedEditRows)} টি আইটেম সেকশন অনুযায়ী সাজানো
+              </p>
+            )}
           </div>
         )}
       </div>
 
       {/* ─────────────────────────────────────────────────────────── */}
-      {/* 2. SEPARATE SECTION: Add New Product (নতুন প্রোডাক্ট যোগ)     */}
+      {/* 2. SEPARATE SECTION: Dynamic Add New Product                */}
       {/* ─────────────────────────────────────────────────────────── */}
       <div className="bg-white dark:bg-[#262626] rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs overflow-hidden">
         <button
@@ -715,7 +1401,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                 নতুন প্রোডাক্ট যোগ করুন
               </h2>
               <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
-                বর্তমান শিটের সব ফিল্ড অনুযায়ী সরাসরি নতুন আইটেম ও দাম যোগ করুন
+                শিটের সেকশন অনুযায়ী ফিল্ড খুলে সরাসরি গুগল শিটে নতুন আইটেম যোগ করুন
               </p>
             </div>
           </div>
@@ -732,178 +1418,328 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         {openAddProduct && (
           <form
             onSubmit={handleAddNewSubmit}
-            className="animate-fade-up px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4"
+            className="animate-fade-up px-3.5 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4"
           >
+            {config.mode === 'sheet_csv' && (
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-[11px] sm:text-xs text-amber-800 dark:text-amber-200">
+                বর্তমানে CSV রিড-অনলি মোড চলছে — সরাসরি গুগল শিটে সেভ করতে নিচের <strong>Apps Script URL</strong> সংযুক্ত রাখুন।
+              </div>
+            )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              মেনু (menu)
-            </label>
-            <input
-              type="text"
-              list="setup-menu-list"
-              value={newMenu}
-              onChange={(e) => setNewMenu(e.target.value)}
-              placeholder="যেমন: গেঞ্জি, প্যান্ট"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
-            />
-            <datalist id="setup-menu-list">
-              {existingMenus.map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
-          </div>
+            {/* Step 1: Cascading Section Picker grounded in verified Sheet sections */}
+            <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-900/60 border border-slate-200 dark:border-zinc-700/80 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                  ১. শিটের সেকশন ও সাবটাইটেল বেছে নিন
+                </span>
+                {config.mode !== 'demo' && (
+                  <button
+                    type="button"
+                    disabled={!isOnline || isVerifyingSheet}
+                    onClick={() => void runSheetVerification()}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${isVerifyingSheet ? 'animate-spin' : ''}`}
+                    />
+                    শিট রিফ্রেশ
+                  </button>
+                )}
+              </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              কোম্পানি / প্রোডাক্ট (item_name) *
-            </label>
-            <input
-              type="text"
-              list="setup-cat-list"
-              value={newCategory}
-              onChange={(e) => setNewCategory(e.target.value)}
-              placeholder="যেমন: মারজান, লন্ডন বয়"
-              required
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
-            />
-            <datalist id="setup-cat-list">
-              {existingCategories.map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {/* 1A: Menu */}
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                    মেনু (menu)
+                  </label>
+                  <select
+                    value={newMenuChoice}
+                    onChange={(e) => setNewMenuChoice(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white"
+                  >
+                    <option value="">ফাঁকা / মেনু ছাড়া</option>
+                    {existingMenus.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_NEW_SENTINEL}>+ নতুন মেনু লিখুন</option>
+                  </select>
+                  {newMenuChoice === CUSTOM_NEW_SENTINEL && (
+                    <input
+                      type="text"
+                      value={newCustomMenu}
+                      onChange={(e) => setNewCustomMenu(e.target.value)}
+                      placeholder="নতুন মেনুর নাম (যেমন: পাঞ্জাবী)"
+                      className="mt-1.5 w-full px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    />
+                  )}
+                </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              সাব-ক্যাটাগরি (category) *
-            </label>
-            <input
-              type="text"
-              value={newItemName}
-              onChange={(e) => setNewItemName(e.target.value)}
-              placeholder="যেমন: RN, RNS, রং, ট্রাউজার"
-              required
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
-            />
-          </div>
-        </div>
+                {/* 1B: Company */}
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                    কোম্পানি / প্রোডাক্ট (item_name) *
+                  </label>
+                  <select
+                    value={newCompanyChoice}
+                    onChange={(e) => setNewCompanyChoice(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white"
+                  >
+                    {companiesForSelectedMenu.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_NEW_SENTINEL}>+ নতুন কোম্পানি লিখুন</option>
+                  </select>
+                  {newCompanyChoice === CUSTOM_NEW_SENTINEL && (
+                    <input
+                      type="text"
+                      value={newCustomCompany}
+                      onChange={(e) => setNewCustomCompany(e.target.value)}
+                      placeholder="নতুন কোম্পানির নাম"
+                      required
+                      className="mt-1.5 w-full px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    />
+                  )}
+                </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              সাইজ (size) *
-            </label>
-            <input
-              type="text"
-              value={newSize}
-              onChange={(e) => setNewSize(e.target.value)}
-              placeholder="যেমন: 24/26, ML"
-              required
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
-            />
-          </div>
+                {/* 1C: Subtitle / Sub-category */}
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                    সাবটাইটেল / সাব-ক্যাটাগরি (category)
+                  </label>
+                  <select
+                    value={newSubChoice}
+                    onChange={(e) => setNewSubChoice(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white"
+                  >
+                    {subtitlesForSelectedCompany.list.map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
+                      </option>
+                    ))}
+                    <option value={NO_SUB_SENTINEL}>সাবটাইটেল ছাড়া (ফাঁকা)</option>
+                    <option value={CUSTOM_NEW_SENTINEL}>+ নতুন সাবটাইটেল লিখুন</option>
+                  </select>
+                  {newSubChoice === CUSTOM_NEW_SENTINEL && (
+                    <input
+                      type="text"
+                      value={newCustomSub}
+                      onChange={(e) => setNewCustomSub(e.target.value)}
+                      placeholder="যেমন: RN, RNS, হাফ প্যান্ট"
+                      className="mt-1.5 w-full px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    />
+                  )}
+                </div>
+              </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              ডজন দাম (৳) *
-            </label>
-            <input
-              type="text"
-              inputMode="decimal"
-              value={newDozenStr}
-              onChange={(e) => handleNewDozenChange(e.target.value)}
-              placeholder="যেমন: 1020"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-bold text-rose-600 dark:text-rose-400 tabular-nums"
-            />
-          </div>
+              {/* Preview of existing rows inside selected section */}
+              {exactSectionRows.length > 0 && (
+                <div className="pt-1 border-t border-slate-200/80 dark:border-zinc-700/70">
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-zinc-300">
+                    এই সেকশনে শিটে ইতোমধ্যে {convertToBnDigit(exactSectionRows.length)} টি আইটেম আছে:{' '}
+                    <span className="font-normal text-slate-500 dark:text-zinc-400">
+                      {exactSectionRows
+                        .slice(0, 6)
+                        .map((r) => `${r.size || 'আইটেম'} (৳${formatTaka(r.dozenPrice)})`)
+                        .join(' · ')}
+                      {exactSectionRows.length > 6 ? ' ...' : ''}
+                    </span>
+                  </p>
+                </div>
+              )}
+            </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              পিস দাম (৳) *
-            </label>
-            <input
-              type="text"
-              inputMode="decimal"
-              value={newPieceStr}
-              onChange={(e) => handleNewPieceChange(e.target.value)}
-              placeholder="যেমন: 85"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-bold text-slate-900 dark:text-white tabular-nums"
-            />
-          </div>
+            {/* Step 2: Dynamic Section Fields Bar */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-zinc-200">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-rose-600" />
+                  ২. সেকশন অনুযায়ী সক্রিয় ফিল্ড:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ['size', 'সাইজ'],
+                      ['quality', 'কোয়ালিটি'],
+                      ['note', 'বিবরণ'],
+                      ['image', 'ছবি'],
+                      ['stock', 'স্টক'],
+                    ] as Array<[OptionalFieldKey, string]>
+                  ).map(([key, label]) => {
+                    const active = isNewFieldOpen(key);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => toggleNewField(key)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                          active
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
+                        }`}
+                      >
+                        {active ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              কোয়ালিটি (quality)
-            </label>
-            <input
-              type="text"
-              list="setup-quality-list"
-              value={newQuality}
-              onChange={(e) => setNewQuality(e.target.value)}
-              placeholder="ঐচ্ছিক (যেমন: ১নং)"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
-            />
-            <datalist id="setup-quality-list">
-              {existingQualities.map((q) => (
-                <option key={q} value={q} />
-              ))}
-            </datalist>
-          </div>
-        </div>
+              {/* Dynamic Fields Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {isNewFieldOpen('size') && (
+                  <div className="col-span-2 sm:col-span-1">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                      সাইজ (size)
+                    </label>
+                    <input
+                      type="text"
+                      value={newSize}
+                      onChange={(e) => setNewSize(e.target.value)}
+                      placeholder="যেমন: 24/26, ML (না থাকলে ফাঁকা)"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
+                    />
+                  </div>
+                )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              বিবরণ / কাপড় (note)
-            </label>
-            <input
-              type="text"
-              value={newNote}
-              onChange={(e) => setNewNote(e.target.value)}
-              placeholder="ঐচ্ছিক (যেমন: ১০০% সুতি)"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
-            />
-          </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                    ডজন দাম (৳) *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={newDozenStr}
+                    onChange={(e) => handleNewDozenChange(e.target.value)}
+                    placeholder="যেমন: 1020"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-bold text-rose-600 dark:text-rose-400 tabular-nums"
+                  />
+                </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              ছবি / ড্রাইভ লিংক (image)
-            </label>
-            <input
-              type="url"
-              value={newImageUrl}
-              onChange={(e) => setNewImageUrl(e.target.value)}
-              placeholder="ঐচ্ছিক (Google Drive Link)"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
-            />
-          </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                    পিস দাম (৳) *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={newPieceStr}
+                    onChange={(e) => handleNewPieceChange(e.target.value)}
+                    placeholder="যেমন: 85"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-bold text-slate-900 dark:text-white tabular-nums"
+                  />
+                </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-              স্টক অবস্থা (stock)
-            </label>
-            <select
-              value={newStock}
-              onChange={(e) => setNewStock(e.target.value as StockStatus)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
-            >
-              <option value="available">স্টকে আছে</option>
-              <option value="low">কম আছে</option>
-              <option value="out">স্টক শেষ</option>
-            </select>
-          </div>
-        </div>
+                {isNewFieldOpen('quality') && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                      কোয়ালিটি (quality)
+                    </label>
+                    <input
+                      type="text"
+                      list="setup-quality-list"
+                      value={newQuality}
+                      onChange={(e) => setNewQuality(e.target.value)}
+                      placeholder="যেমন: ১নং"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
+                    />
+                  </div>
+                )}
 
-        <button
-          type="submit"
-          disabled={addingNew}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold transition-colors disabled:opacity-60"
-        >
-          <PlusCircle className="w-4 h-4" />
-          {addingNew ? 'যোগ হচ্ছে...' : 'নতুন প্রোডাক্ট যোগ করুন'}
-        </button>
+                {isNewFieldOpen('note') && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                      বিবরণ / কাপড় (note)
+                    </label>
+                    <input
+                      type="text"
+                      value={newNote}
+                      onChange={(e) => setNewNote(e.target.value)}
+                      placeholder="যেমন: ১০০% সুতি"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
+                    />
+                  </div>
+                )}
+
+                {isNewFieldOpen('stock') && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                      স্টক অবস্থা (stock)
+                    </label>
+                    <select
+                      value={newStock}
+                      onChange={(e) => setNewStock(e.target.value as StockStatus)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
+                    >
+                      <option value="available">স্টকে আছে</option>
+                      <option value="low">কম আছে</option>
+                      <option value="out">স্টক শেষ</option>
+                    </select>
+                  </div>
+                )}
+
+                {isNewFieldOpen('image') && (
+                  <div className="col-span-2 sm:col-span-3">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                      ছবি / ড্রাইভ লিংক (image)
+                    </label>
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="url"
+                        value={newImageUrl}
+                        onChange={(e) => setNewImageUrl(e.target.value)}
+                        placeholder="https://drive.google.com/file/d/.../view"
+                        className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm text-slate-900 dark:text-white"
+                      />
+                      {normalizeImageUrl(newImageUrl) ? (
+                        <img
+                          src={normalizeImageUrl(newImageUrl)}
+                          alt="প্রিভিউ"
+                          referrerPolicy="no-referrer"
+                          className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-zinc-700 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 flex items-center justify-center text-slate-400 shrink-0">
+                          <ImageIcon className="w-4 h-4" />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <datalist id="setup-quality-list">
+                {existingQualities.map((q) => (
+                  <option key={q} value={q} />
+                ))}
+              </datalist>
+
+              {duplicateInSection && (
+                <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-800 dark:text-amber-200">
+                  এই সেকশনে "{duplicateInSection.size || effectiveNewCompany}" ইতোমধ্যে আছে (ডজন ৳
+                  {formatTaka(duplicateInSection.dozenPrice)})। দাম বদলাতে উপরের{' '}
+                  <strong>প্রোডাক্ট দাম ও ডাটা পরিবর্তন</strong> সেকশন ব্যবহার করুন।
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={addingNew || Boolean(duplicateInSection)}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold transition-colors disabled:opacity-55"
+              >
+                <PlusCircle className="w-4 h-4" />
+                {addingNew
+                  ? 'শিটে সেভ হচ্ছে...'
+                  : config.mode === 'apps_script'
+                    ? 'গুগল শিটে নতুন প্রোডাক্ট সেভ করুন'
+                    : 'নতুন প্রোডাক্ট যোগ করুন'}
+              </button>
+            </div>
           </form>
         )}
       </div>
