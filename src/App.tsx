@@ -5,7 +5,7 @@ import { EntryModal } from './components/EntryModal';
 import { EstimateView } from './components/EstimateView';
 import { Header } from './components/Header';
 import { MenuDrawer } from './components/MenuDrawer';
-import { PinLockModal } from './components/PinLockModal';
+import { PinLockModal, SettingsSessionAuth } from './components/PinLockModal';
 import { PriceTable } from './components/PriceTable';
 import { SearchFilterBar } from './components/SearchFilterBar';
 import { SetupGuideModal } from './components/SetupGuideModal';
@@ -16,6 +16,7 @@ import {
   ActiveTab,
   EstimateLine,
   PriceRow,
+  RemoteAppConfig,
   SearchHistoryEntry,
   SheetConfig,
   SheetSchemaInfo,
@@ -46,7 +47,7 @@ import {
   saveShopProfiles,
 } from './utils/storeConfig';
 import {
-  applyRemotePinAuth,
+  clearLocalPinCache,
   RemotePinAuth,
   setLiveAuthoritativePinAuth,
 } from './utils/pinAuth';
@@ -289,6 +290,7 @@ export default function App() {
     rowsRef.current = rows;
   }, [rows]);
   const [isSettingsUnlocked, setIsSettingsUnlocked] = useState(false);
+  const [sessionAuth, setSessionAuth] = useState<SettingsSessionAuth | null>(null);
   const [unlockedRole, setUnlockedRole] = useState<{ isMaster: boolean; label: string }>({
     isMaster: false,
     label: '',
@@ -297,6 +299,11 @@ export default function App() {
   const [settingsCheckingOnline, setSettingsCheckingOnline] = useState(false);
   const [settingsOnlineError, setSettingsOnlineError] = useState<string | null>(null);
   const settingsFetchSeqRef = useRef(0);
+
+  // Immediately wipe any legacy localStorage PIN caches from older app versions on every device
+  useEffect(() => {
+    clearLocalPinCache();
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -428,14 +435,24 @@ export default function App() {
         setSourcePendingSync(false);
         setLastError(null);
 
-        // Apply real-time global shop info & salted PIN/2-step hashes from Apps Script (always authoritative over stale local cache)
+        // Apply real-time global shop info, theme, PWA brand & salted PIN/2-step hashes from Apps Script v4
         if (remoteAppConfig && sanitizeShopId(targetConfig.shopId) === 'main') {
-          if (remoteAppConfig.pinAuth) {
-            setLiveAuthoritativePinAuth(remoteAppConfig.pinAuth);
-          }
+          setLiveAuthoritativePinAuth(remoteAppConfig.pinAuth ?? null);
           const remoteTs = remoteAppConfig.updatedAt || 0;
           const localTs = targetConfig.configUpdatedAt || 0;
           if (remoteTs > localTs) {
+            const nextPwaBrand =
+              remoteAppConfig.pwaBrand === null
+                ? undefined
+                : remoteAppConfig.pwaBrand
+                  ? { ...targetConfig.pwaBrand, ...remoteAppConfig.pwaBrand }
+                  : targetConfig.pwaBrand;
+            const nextTheme =
+              remoteAppConfig.theme === null
+                ? undefined
+                : remoteAppConfig.theme !== undefined
+                  ? remoteAppConfig.theme
+                  : targetConfig.theme;
             const updatedCfg: SheetConfig = {
               ...targetConfig,
               ...(remoteAppConfig.shopName ? { shopName: remoteAppConfig.shopName } : {}),
@@ -448,6 +465,8 @@ export default function App() {
               ...(remoteAppConfig.autoRefreshSeconds !== undefined
                 ? { autoRefreshSeconds: remoteAppConfig.autoRefreshSeconds }
                 : {}),
+              theme: nextTheme,
+              pwaBrand: nextPwaBrand,
               configUpdatedAt: remoteTs,
             };
             configRef.current = updatedCfg;
@@ -505,11 +524,9 @@ export default function App() {
       const pubTs = publishedPatch.configUpdatedAt || 0;
       const localTs = current.configUpdatedAt || 0;
 
-      // Always sync salted PIN / 2-step hashes from live server (avoid stale phone clock skew)
+      // Always keep live server PIN/2-step hashes authoritative in RAM (zero localStorage cache)
       if (publishedPatch.pinAuth) {
-        if (applyRemotePinAuth(publishedPatch.pinAuth)) {
-          setLiveAuthoritativePinAuth(publishedPatch.pinAuth);
-        }
+        setLiveAuthoritativePinAuth(publishedPatch.pinAuth);
       }
 
       const shouldApplyConfig =
@@ -590,6 +607,7 @@ export default function App() {
       setIsOnline(false);
       setPinModalOpen(false);
       setIsSettingsUnlocked(false);
+      setSessionAuth(null);
       setUnlockedRole({ isMaster: false, label: '' });
       setSetupGuideOpen(false);
       setEntryModalOpen(false);
@@ -767,6 +785,7 @@ export default function App() {
   const lockSettingsNow = useCallback(
     (silent = false) => {
       setIsSettingsUnlocked(false);
+      setSessionAuth(null);
       setUnlockedRole({ isMaster: false, label: '' });
       setSetupGuideOpen(false);
       setEntryModalOpen(false);
@@ -781,6 +800,7 @@ export default function App() {
     (nextTab: ActiveTab) => {
       if (nextTab !== 'setup' && isSettingsUnlocked) {
         setIsSettingsUnlocked(false);
+        setSessionAuth(null);
         setUnlockedRole({ isMaster: false, label: '' });
         setSetupGuideOpen(false);
         setEntryModalOpen(false);
@@ -796,6 +816,7 @@ export default function App() {
   useEffect(() => {
     if (activeTab !== 'setup' && isSettingsUnlocked) {
       setIsSettingsUnlocked(false);
+      setSessionAuth(null);
       setUnlockedRole({ isMaster: false, label: '' });
       setSetupGuideOpen(false);
     }
@@ -860,9 +881,47 @@ export default function App() {
       pickNewer(ghPatch?.pinAuth);
       pickNewer(scriptCfg?.pinAuth);
 
-      // Force-apply live server PIN hash (overrides old local PIN regardless of phone clock skew!)
-      if (freshestPinAuth) {
+      // Force-mirror live server PIN state in RAM (including clearing if server has none)
+      if (liveReached) {
         setLiveAuthoritativePinAuth(freshestPinAuth);
+      }
+
+      // Immediately reflect freshest Apps Script v4 shop info, colors & app name when opening Settings
+      if (scriptCfg && sanitizeShopId(current.shopId) === 'main') {
+        const scriptTs = scriptCfg.updatedAt || 0;
+        const localTs = current.configUpdatedAt || 0;
+        if (scriptTs > localTs) {
+          const mergedScriptCfg: SheetConfig = {
+            ...current,
+            ...(scriptCfg.shopName ? { shopName: scriptCfg.shopName } : {}),
+            ...(scriptCfg.shopOwner !== undefined ? { shopOwner: scriptCfg.shopOwner } : {}),
+            ...(scriptCfg.shopAddress !== undefined ? { shopAddress: scriptCfg.shopAddress } : {}),
+            ...(scriptCfg.autoRefreshSeconds !== undefined
+              ? { autoRefreshSeconds: scriptCfg.autoRefreshSeconds }
+              : {}),
+            theme:
+              scriptCfg.theme === null
+                ? undefined
+                : scriptCfg.theme !== undefined
+                  ? scriptCfg.theme
+                  : current.theme,
+            pwaBrand:
+              scriptCfg.pwaBrand === null
+                ? undefined
+                : scriptCfg.pwaBrand
+                  ? { ...current.pwaBrand, ...scriptCfg.pwaBrand }
+                  : current.pwaBrand,
+            configUpdatedAt: scriptTs,
+          };
+          configRef.current = mergedScriptCfg;
+          setConfig(mergedScriptCfg);
+          try {
+            localStorage.setItem(CONFIG_KEY, JSON.stringify(mergedScriptCfg));
+            localStorage.setItem(MAIN_CONFIG_BACKUP_KEY, JSON.stringify(mergedScriptCfg));
+          } catch {
+            // ignore
+          }
+        }
       }
 
       if (!navigator.onLine || !liveReached) {
@@ -918,15 +977,16 @@ export default function App() {
     recoveryCode: string,
     newPlainPin: string,
     pinAuth: RemotePinAuth
-  ) => {
+  ): Promise<boolean> => {
     const cfg = configRef.current;
     const ghSettings = loadGitHubSyncSettings();
     let appsScriptSynced = false;
     let githubSynced = false;
+    let committedPinAuth: RemotePinAuth = pinAuth;
 
     if (navigator.onLine && cfg.mode === 'apps_script' && cfg.appsScriptUrl.trim()) {
       try {
-        const saved = await saveRemoteAppConfigViaAppsScript(
+        const saved: RemoteAppConfig | null = await saveRemoteAppConfigViaAppsScript(
           cfg.appsScriptUrl,
           '',
           {
@@ -942,7 +1002,7 @@ export default function App() {
           newPlainPin
         );
         if (saved?.pinAuth) {
-          setLiveAuthoritativePinAuth(saved.pinAuth);
+          committedPinAuth = saved.pinAuth;
         }
         appsScriptSynced = true;
       } catch {
@@ -952,6 +1012,8 @@ export default function App() {
 
     if (navigator.onLine && isGitHubSyncConfigured(ghSettings)) {
       try {
+        // Temporarily ensure RAM holds new hash only if Apps Script accepted OR GitHub is the sole target
+        setLiveAuthoritativePinAuth(committedPinAuth);
         await publishStoreConfigToGitHub(
           ghSettings,
           cfg,
@@ -959,19 +1021,31 @@ export default function App() {
         );
         githubSynced = true;
       } catch {
-        // ignore if token expired
+        if (!appsScriptSynced) {
+          // Do not leave unpersisted PIN in RAM
+          setLiveAuthoritativePinAuth(null);
+        }
       }
+    }
+
+    if (appsScriptSynced || githubSynced) {
+      setLiveAuthoritativePinAuth(committedPinAuth);
     }
 
     if (githubSynced && appsScriptSynced) {
       showToast('রিকভারিতে নতুন পিন Google Sheet ও GitHub-এ রিয়েল-টাইম আপডেট হয়েছে');
-    } else if (appsScriptSynced) {
-      showToast('রিকভারিতে নতুন পিন Google Sheet-এ রিয়েল-টাইম আপডেট হয়েছে');
-    } else if (githubSynced) {
-      showToast('রিকভারিতে নতুন পিন GitHub-এর মূল ফাইলে আপডেট হয়েছে');
-    } else {
-      showToast('নতুন পিন সেভ হয়েছে — সব ফোনে রিয়েল-টাইম পাঠাতে নতুন Apps Script (v3) আপডেট করুন');
+      return true;
     }
+    if (appsScriptSynced) {
+      showToast('রিকভারিতে নতুন পিন Google Sheet-এ রিয়েল-টাইম আপডেট হয়েছে');
+      return true;
+    }
+    if (githubSynced) {
+      showToast('রিকভারিতে নতুন পিন GitHub-এর মূল ফাইলে আপডেট হয়েছে');
+      return true;
+    }
+    showToast('সার্ভারে নতুন পিন সেভ হয়নি — নতুন Apps Script (v4) Deploy করুন বা GitHub কানেক্ট করুন');
+    return false;
   };
 
   const handleLockSettings = () => {
@@ -1530,6 +1604,8 @@ export default function App() {
             isMainShop={isMainShop}
             activeShopId={activeShopId}
             shopProfiles={shopProfiles}
+            sessionAuth={sessionAuth}
+            onUpdateSessionAuth={setSessionAuth}
             onSwitchShop={handleSwitchShop}
             onSaveShopProfile={handleSaveShopProfile}
             onDeleteShopProfile={handleDeleteShopProfile}
@@ -1587,7 +1663,8 @@ export default function App() {
         onRetryOnlineCheck={() => void runLiveSettingsSecurityCheck()}
         onVerifyServerPin={handleVerifyServerPin}
         onRecoveryReset={handleRecoveryPinReset}
-        onUnlock={(result) => {
+        onUnlock={(result, auth) => {
+          setSessionAuth(auth ?? null);
           setUnlockedRole({ isMaster: true, label: result.label || 'প্রধান অ্যাডমিন' });
           setIsSettingsUnlocked(true);
           setPinModalOpen(false);

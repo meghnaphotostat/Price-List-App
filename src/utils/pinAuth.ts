@@ -1,4 +1,4 @@
-// Pure TypeScript SHA-256 implementation so PIN verification works across HTTPS, HTTP, and offline PWA contexts
+// Pure TypeScript SHA-256 implementation so PIN verification works across HTTPS and WebView contexts
 const K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -93,9 +93,11 @@ const PIN_SALT = 'sg_pin_v1:';
 const EXPECTED_PIN_HASH = '314c6d9a2a23155e0fdaf7ad7d26c7a01e80d6bc02baa2c6ce3dc1ee7e6b7beb';
 const RECOVERY_SALT = 'sg_rec_v1:';
 const EXPECTED_RECOVERY_HASH = '390c7772c63efb068de462cd811af5938a9e18db9977f15e10ce3e62d1f88ae4';
-const CUSTOM_MASTER_PIN_KEY = 'sujan_pricelist_master_pin_v1';
-const TWO_STEP_PIN_KEY = 'sujan_pricelist_2fa_pin_v1';
-const PIN_META_KEY = 'sujan_pricelist_pin_meta_v1';
+
+// Legacy localStorage keys — actively cleared so old phones can NEVER unlock using stale cached PINs
+const LEGACY_CUSTOM_MASTER_PIN_KEY = 'sujan_pricelist_master_pin_v1';
+const LEGACY_TWO_STEP_PIN_KEY = 'sujan_pricelist_2fa_pin_v1';
+const LEGACY_PIN_META_KEY = 'sujan_pricelist_pin_meta_v1';
 
 export interface RemotePinAuth {
   masterPinSalt?: string;
@@ -106,44 +108,36 @@ export interface RemotePinAuth {
   updatedAt?: number;
 }
 
-// Live in-memory authoritative PIN auth fetched directly from GitHub/Apps Script while online
+export interface PinVerificationResult {
+  valid: boolean;
+  isMaster: boolean;
+  label: string;
+}
+
+/**
+ * STRICT ZERO-CACHE SECURITY:
+ * Settings PIN & 2-step hashes live ONLY in memory (RAM) from the latest live online fetch.
+ * Never persisted in localStorage so an old device can NEVER log in with an outdated cached PIN!
+ */
 let liveAuthoritativePinAuth: RemotePinAuth | null = null;
 
-export function setLiveAuthoritativePinAuth(remote: RemotePinAuth | null): void {
-  liveAuthoritativePinAuth = remote;
-  if (remote) {
-    applyRemotePinAuth(remote, true);
-  }
-}
-
-function getLocalPinUpdatedAt(): number {
+export function clearLocalPinCache(): void {
   try {
-    const raw = Number(localStorage.getItem(PIN_META_KEY) || '0');
-    return Number.isFinite(raw) && raw > 0 ? raw : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function setLocalPinUpdatedAt(ts: number): void {
-  try {
-    if (Number.isFinite(ts) && ts > 0) {
-      localStorage.setItem(PIN_META_KEY, String(Math.round(ts)));
-    }
+    localStorage.removeItem(LEGACY_CUSTOM_MASTER_PIN_KEY);
+    localStorage.removeItem(LEGACY_TWO_STEP_PIN_KEY);
+    localStorage.removeItem(LEGACY_PIN_META_KEY);
   } catch {
     // ignore
   }
 }
 
-interface StoredSaltedPin {
-  salt: string;
-  hash: string;
+export function setLiveAuthoritativePinAuth(remote: RemotePinAuth | null): void {
+  liveAuthoritativePinAuth = remote ? { ...remote } : null;
+  clearLocalPinCache();
 }
 
-export interface PinVerificationResult {
-  valid: boolean;
-  isMaster: boolean;
-  label: string;
+export function getLiveAuthoritativePinAuth(): RemotePinAuth | null {
+  return liveAuthoritativePinAuth ? { ...liveAuthoritativePinAuth } : null;
 }
 
 function generateSalt(): string {
@@ -173,31 +167,13 @@ export function createSaltedPinHash(rawPin: string): { salt: string; hash: strin
   return { salt, hash };
 }
 
-function loadCustomMasterPin(): StoredSaltedPin | null {
-  if (liveAuthoritativePinAuth?.masterPinSalt && liveAuthoritativePinAuth?.masterPinHash) {
-    return {
-      salt: liveAuthoritativePinAuth.masterPinSalt,
-      hash: liveAuthoritativePinAuth.masterPinHash,
-    };
-  }
-  try {
-    const raw = localStorage.getItem(CUSTOM_MASTER_PIN_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StoredSaltedPin>;
-    if (parsed && typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
-      return { salt: parsed.salt, hash: parsed.hash };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 function verifyMasterPinOnly(normalizedPin: string): boolean {
   if (!normalizedPin) return false;
-  const custom = loadCustomMasterPin();
-  if (custom) {
-    return sha256Hex(`${custom.salt}:${normalizedPin}`) === custom.hash;
+  if (liveAuthoritativePinAuth?.masterPinSalt && liveAuthoritativePinAuth?.masterPinHash) {
+    return (
+      sha256Hex(`${liveAuthoritativePinAuth.masterPinSalt}:${normalizedPin}`) ===
+      liveAuthoritativePinAuth.masterPinHash
+    );
   }
   return sha256Hex(`${PIN_SALT}${normalizedPin}`) === EXPECTED_PIN_HASH;
 }
@@ -213,8 +189,7 @@ export function verifyRecoveryCode(rawCode: string): boolean {
 }
 
 /**
- * Single authoritative PIN check: only the one Master Admin PIN works for everyone.
- * No extra manager pins or secondary shop bypasses.
+ * Single authoritative PIN check: only the one live Master Admin PIN works for everyone.
  */
 export function verifyAccessPin(
   rawPin: string,
@@ -236,59 +211,31 @@ export function verifyAdminPin(rawPin: string): boolean {
   return verifyMasterPinOnly(normalizePinDigits(rawPin));
 }
 
-// ── Two-Step Verification (2nd Layer Security Code) ──
-function loadTwoStepPin(): StoredSaltedPin | null {
-  if (liveAuthoritativePinAuth) {
-    if (liveAuthoritativePinAuth.twoStepEnabled === false) return null;
-    if (liveAuthoritativePinAuth.twoStepSalt && liveAuthoritativePinAuth.twoStepHash) {
-      return {
-        salt: liveAuthoritativePinAuth.twoStepSalt,
-        hash: liveAuthoritativePinAuth.twoStepHash,
-      };
-    }
-  }
-  try {
-    const raw = localStorage.getItem(TWO_STEP_PIN_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StoredSaltedPin>;
-    if (parsed && typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
-      return { salt: parsed.salt, hash: parsed.hash };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
+// ── Two-Step Verification (strictly from live in-memory server state) ──
 export function isTwoStepEnabled(): boolean {
-  return loadTwoStepPin() !== null;
+  if (!liveAuthoritativePinAuth) return false;
+  return Boolean(
+    liveAuthoritativePinAuth.twoStepEnabled &&
+      liveAuthoritativePinAuth.twoStepSalt &&
+      liveAuthoritativePinAuth.twoStepHash
+  );
 }
 
 export function verifyTwoStepCode(rawCode: string): boolean {
-  const stored = loadTwoStepPin();
-  if (!stored) return true;
+  if (!isTwoStepEnabled() || !liveAuthoritativePinAuth) return true;
   const normalized = normalizePinDigits(rawCode);
   if (!normalized) return false;
-  return sha256Hex(`${stored.salt}:${normalized}`) === stored.hash;
+  return (
+    sha256Hex(`${liveAuthoritativePinAuth.twoStepSalt}:${normalized}`) ===
+    liveAuthoritativePinAuth.twoStepHash
+  );
 }
 
 export function exportRemotePinAuth(): RemotePinAuth {
-  const customMaster = loadCustomMasterPin();
-  const twoStep = loadTwoStepPin();
-  const updatedAt = getLocalPinUpdatedAt();
-  const out: RemotePinAuth = {
-    twoStepEnabled: Boolean(twoStep),
-    ...(updatedAt > 0 ? { updatedAt } : {}),
-  };
-  if (customMaster) {
-    out.masterPinSalt = customMaster.salt;
-    out.masterPinHash = customMaster.hash;
+  if (!liveAuthoritativePinAuth) {
+    return { twoStepEnabled: false };
   }
-  if (twoStep) {
-    out.twoStepSalt = twoStep.salt;
-    out.twoStepHash = twoStep.hash;
-  }
-  return out;
+  return { ...liveAuthoritativePinAuth };
 }
 
 export function sanitizeRemotePinAuth(raw: unknown): RemotePinAuth | null {
@@ -322,7 +269,7 @@ export function sanitizeRemotePinAuth(raw: unknown): RemotePinAuth | null {
 }
 
 /**
- * Applies remote salted PIN & 2-step security hashes when remote is authoritative/newer.
+ * Compatibility helper: updates in-memory live auth only (never writes stale PINs to localStorage).
  */
 export function applyRemotePinAuth(
   remote: RemotePinAuth | null | undefined,
@@ -330,40 +277,24 @@ export function applyRemotePinAuth(
 ): boolean {
   if (!remote) return false;
   const remoteTs = remote.updatedAt || 0;
-  const localTs = getLocalPinUpdatedAt();
-  if (!force && remoteTs > 0 && localTs >= remoteTs) return false;
-  if (!force && remoteTs === 0 && localTs > 0) return false;
+  const localTs = liveAuthoritativePinAuth?.updatedAt || 0;
+  if (!force && remoteTs > 0 && localTs > remoteTs) return false;
 
-  let changed = false;
-  try {
-    if (remote.masterPinSalt && remote.masterPinHash) {
-      localStorage.setItem(
-        CUSTOM_MASTER_PIN_KEY,
-        JSON.stringify({ salt: remote.masterPinSalt, hash: remote.masterPinHash })
-      );
-      changed = true;
-    }
-    if (remote.twoStepEnabled === false) {
-      localStorage.removeItem(TWO_STEP_PIN_KEY);
-      changed = true;
-    } else if (remote.twoStepSalt && remote.twoStepHash) {
-      localStorage.setItem(
-        TWO_STEP_PIN_KEY,
-        JSON.stringify({ salt: remote.twoStepSalt, hash: remote.twoStepHash })
-      );
-      changed = true;
-    }
-    if (force && remoteTs > 0) {
-      setLocalPinUpdatedAt(remoteTs);
-    } else if (remoteTs > localTs) {
-      setLocalPinUpdatedAt(remoteTs);
-    }
-  } catch {
-    return false;
-  }
+  const changed =
+    liveAuthoritativePinAuth?.masterPinHash !== remote.masterPinHash ||
+    liveAuthoritativePinAuth?.twoStepEnabled !== remote.twoStepEnabled ||
+    liveAuthoritativePinAuth?.twoStepHash !== remote.twoStepHash ||
+    liveAuthoritativePinAuth?.updatedAt !== remote.updatedAt;
+
+  liveAuthoritativePinAuth = { ...remote };
+  clearLocalPinCache();
   return changed;
 }
 
+/**
+ * Prepares a new RemotePinAuth payload for server push WITHOUT mutating local cache prematurely.
+ * Caller commits via setLiveAuthoritativePinAuth(pinAuth) once server accepts the update!
+ */
 export function setTwoStepVerification(
   masterPin: string,
   newCode: string
@@ -376,17 +307,17 @@ export function setTwoStepVerification(
     return { ok: false, message: '২য় ধাপের ভেরিফিকেশন কোড কমপক্ষে ৪ অক্ষরের দিন' };
   }
   const updatedAt = Date.now();
-  try {
-    localStorage.setItem(TWO_STEP_PIN_KEY, JSON.stringify(hashed));
-    setLocalPinUpdatedAt(updatedAt);
-    liveAuthoritativePinAuth = null;
-  } catch {
-    return { ok: false, message: '২য় ধাপের কোড সেভ করা যায়নি' };
-  }
+  const nextPinAuth: RemotePinAuth = {
+    ...(liveAuthoritativePinAuth || {}),
+    twoStepEnabled: true,
+    twoStepSalt: hashed.salt,
+    twoStepHash: hashed.hash,
+    updatedAt,
+  };
   return {
     ok: true,
-    message: 'টু-স্টেপ ভেরিফিকেশন চালু ও আপডেট হয়েছে',
-    pinAuth: exportRemotePinAuth(),
+    message: 'টু-স্টেপ ভেরিফিকেশন প্রস্তুত হয়েছে',
+    pinAuth: nextPinAuth,
   };
 }
 
@@ -401,22 +332,25 @@ export function disableTwoStepVerification(
     return { ok: false, message: 'বর্তমান ২য় ধাপের কোড সঠিক নয়' };
   }
   const updatedAt = Date.now();
-  try {
-    localStorage.removeItem(TWO_STEP_PIN_KEY);
-    setLocalPinUpdatedAt(updatedAt);
-    liveAuthoritativePinAuth = null;
-  } catch {
-    return { ok: false, message: 'বন্ধ করা যায়নি' };
-  }
+  const nextPinAuth: RemotePinAuth = {
+    ...(liveAuthoritativePinAuth?.masterPinSalt && liveAuthoritativePinAuth?.masterPinHash
+      ? {
+          masterPinSalt: liveAuthoritativePinAuth.masterPinSalt,
+          masterPinHash: liveAuthoritativePinAuth.masterPinHash,
+        }
+      : {}),
+    twoStepEnabled: false,
+    updatedAt,
+  };
   return {
     ok: true,
-    message: 'টু-স্টেপ ভেরিফিকেশন বন্ধ করা হয়েছে',
-    pinAuth: exportRemotePinAuth(),
+    message: 'টু-স্টেপ ভেরিফিকেশন বন্ধ প্রস্তুত হয়েছে',
+    pinAuth: nextPinAuth,
   };
 }
 
 export function hasCustomMasterPin(): boolean {
-  return loadCustomMasterPin() !== null;
+  return Boolean(liveAuthoritativePinAuth?.masterPinSalt && liveAuthoritativePinAuth?.masterPinHash);
 }
 
 export function changeMasterPin(
@@ -436,17 +370,16 @@ export function changeMasterPin(
   const salt = generateSalt();
   const hash = sha256Hex(`${salt}:${nextNorm}`);
   const updatedAt = Date.now();
-  try {
-    localStorage.setItem(CUSTOM_MASTER_PIN_KEY, JSON.stringify({ salt, hash }));
-    setLocalPinUpdatedAt(updatedAt);
-    liveAuthoritativePinAuth = null;
-  } catch {
-    return { ok: false, message: 'পিন সেভ করা যায়নি' };
-  }
+  const nextPinAuth: RemotePinAuth = {
+    ...(liveAuthoritativePinAuth || {}),
+    masterPinSalt: salt,
+    masterPinHash: hash,
+    updatedAt,
+  };
   return {
     ok: true,
-    message: 'নতুন প্রধান পিন সেভ হয়েছে',
-    pinAuth: exportRemotePinAuth(),
+    message: 'নতুন প্রধান পিন প্রস্তুত হয়েছে',
+    pinAuth: nextPinAuth,
   };
 }
 
@@ -465,16 +398,15 @@ export function resetMasterPinWithRecovery(
   const salt = generateSalt();
   const hash = sha256Hex(`${salt}:${nextNorm}`);
   const updatedAt = Date.now();
-  try {
-    localStorage.setItem(CUSTOM_MASTER_PIN_KEY, JSON.stringify({ salt, hash }));
-    setLocalPinUpdatedAt(updatedAt);
-    liveAuthoritativePinAuth = null;
-  } catch {
-    return { ok: false, message: 'নতুন পিন সেভ করা যায়নি' };
-  }
+  const nextPinAuth: RemotePinAuth = {
+    ...(liveAuthoritativePinAuth || {}),
+    masterPinSalt: salt,
+    masterPinHash: hash,
+    updatedAt,
+  };
   return {
     ok: true,
-    message: 'রিকভারি পিন যাচাই হয়েছে — নতুন প্রধান পিন সেভ হয়েছে',
-    pinAuth: exportRemotePinAuth(),
+    message: 'রিকভারি পিন যাচাই হয়েছে',
+    pinAuth: nextPinAuth,
   };
 }

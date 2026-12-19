@@ -87,7 +87,8 @@ export interface RemoteAppConfig {
   autoRefreshSeconds?: number;
   updatedAt?: number;
   pinAuth?: RemotePinAuth;
-  theme?: ThemeConfig;
+  theme?: ThemeConfig | null;
+  pwaBrand?: PwaBrandConfig | null;
 }
 
 export interface SheetConfig {

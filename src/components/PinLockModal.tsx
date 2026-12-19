@@ -29,6 +29,11 @@ export interface ServerPinCheckResult {
   message?: string;
 }
 
+export interface SettingsSessionAuth {
+  pin: string;
+  twoStepCode?: string;
+}
+
 interface PinLockModalProps {
   isOpen: boolean;
   isOnline?: boolean;
@@ -42,12 +47,12 @@ interface PinLockModalProps {
     twoStepCode?: string,
     checkTwoStep?: boolean
   ) => Promise<ServerPinCheckResult>;
-  onUnlock: (result: PinVerificationResult) => void;
+  onUnlock: (result: PinVerificationResult, sessionAuth?: SettingsSessionAuth) => void;
   onRecoveryReset?: (
     recoveryCode: string,
     newPlainPin: string,
     pinAuth: RemotePinAuth
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 }
 
 const MAX_ATTEMPTS = 5;
@@ -203,12 +208,19 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
         setErrorMsg('');
         const usedCode = recoveryCode.trim();
         const plainNewPin = newPin.trim();
+        if (onRecoveryReset) {
+          const ok = await onRecoveryReset(usedCode, plainNewPin, res.pinAuth);
+          if (!ok) {
+            setErrorMsg('সার্ভারে নতুন পিন সেভ হয়নি — ইন্টারনেট বা নতুন Apps Script (v4) চেক করে আবার চেষ্টা করুন');
+            return;
+          }
+        }
         setRecoveryCode('');
         setNewPin('');
-        if (onRecoveryReset) {
-          await onRecoveryReset(usedCode, plainNewPin, res.pinAuth);
-        }
-        onUnlock({ valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' });
+        onUnlock(
+          { valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' },
+          { pin: plainNewPin }
+        );
       } finally {
         setIsSubmitting(false);
       }
@@ -247,12 +259,15 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
               setTimeout(() => inputRef.current?.focus(), 60);
               return;
             }
-            onUnlock({ valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' });
+            onUnlock(
+              { valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' },
+              { pin: enteredPin }
+            );
             return;
           }
         }
 
-        // 2) Fallback: check against freshly fetched live GitHub / Apps Script v2 hash
+        // 2) Fallback: check against freshly fetched live GitHub / Apps Script hash
         const result = verifyAccessPin(enteredPin, shopPinAuth);
         if (result.valid) {
           writeLockState(0, 0);
@@ -267,7 +282,7 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
             setTimeout(() => inputRef.current?.focus(), 60);
             return;
           }
-          onUnlock(result);
+          onUnlock(result, { pin: enteredPin });
           return;
         }
         registerFailure('পিন');
@@ -276,8 +291,9 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
 
       // Step 2: verify 2nd layer security code
       const enteredCode = pin;
-      if (onVerifyServerPin && pendingPin) {
-        const srv = await onVerifyServerPin(pendingPin, enteredCode, true);
+      const verifiedMasterPin = pendingPin;
+      if (onVerifyServerPin && verifiedMasterPin) {
+        const srv = await onVerifyServerPin(verifiedMasterPin, enteredCode, true);
         if (srv.supported) {
           if (!srv.valid) {
             registerFailure('ভেরিফিকেশন কোড', srv.message);
@@ -290,7 +306,10 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
           setPendingPin('');
           setPendingResult(null);
           setStep(1);
-          onUnlock({ valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' });
+          onUnlock(
+            { valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' },
+            { pin: verifiedMasterPin, twoStepCode: enteredCode }
+          );
           return;
         }
       }
@@ -304,7 +323,7 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
         setPendingPin('');
         setPendingResult(null);
         setStep(1);
-        onUnlock(finalResult);
+        onUnlock(finalResult, { pin: verifiedMasterPin, twoStepCode: enteredCode });
         return;
       }
 

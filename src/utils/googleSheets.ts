@@ -7,6 +7,7 @@ import {
 } from '../types/pricelist';
 import { sanitizeRemotePinAuth } from './pinAuth';
 import { convertToEnDigit, roundMoney } from './searchEngine';
+import { sanitizeThemeConfig } from './themeEngine';
 
 /**
  * Extracts Google Sheet ID & optional gid from any pasted Google Sheet link.
@@ -404,6 +405,19 @@ function parseRemoteAppConfig(raw: unknown): RemoteAppConfig | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const pinAuth = sanitizeRemotePinAuth(obj.pinAuth);
+  const hasExplicitThemeNull = obj.theme === null;
+  const theme = sanitizeThemeConfig(obj.theme);
+  const hasExplicitBrandNull = obj.pwaBrand === null;
+  let pwaBrand: RemoteAppConfig['pwaBrand'] = undefined;
+  if (obj.pwaBrand && typeof obj.pwaBrand === 'object' && !Array.isArray(obj.pwaBrand)) {
+    const b = obj.pwaBrand as Record<string, unknown>;
+    const appName = typeof b.appName === 'string' && b.appName.trim() ? b.appName.trim().slice(0, 80) : undefined;
+    const shortName = typeof b.shortName === 'string' && b.shortName.trim() ? b.shortName.trim().slice(0, 14) : undefined;
+    const iconBg = typeof b.iconBg === 'string' && /^#[0-9a-fA-F]{6}$/.test(b.iconBg.trim()) ? b.iconBg.trim().toLowerCase() : undefined;
+    if (appName || shortName || iconBg) {
+      pwaBrand = { ...(appName ? { appName } : {}), ...(shortName ? { shortName } : {}), ...(iconBg ? { iconBg } : {}) };
+    }
+  }
   const updatedAt =
     typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt > 0
       ? Math.round(obj.updatedAt)
@@ -415,7 +429,17 @@ function parseRemoteAppConfig(raw: unknown): RemoteAppConfig | null {
     typeof obj.autoRefreshSeconds === 'number' && Number.isFinite(obj.autoRefreshSeconds)
       ? Math.max(0, Math.min(3600, Math.round(obj.autoRefreshSeconds)))
       : undefined;
-  if (!shopName && shopOwner === undefined && shopAddress === undefined && !pinAuth && !updatedAt) {
+  if (
+    !shopName &&
+    shopOwner === undefined &&
+    shopAddress === undefined &&
+    !pinAuth &&
+    !theme &&
+    !hasExplicitThemeNull &&
+    !pwaBrand &&
+    !hasExplicitBrandNull &&
+    !updatedAt
+  ) {
     return null;
   }
   return {
@@ -425,6 +449,8 @@ function parseRemoteAppConfig(raw: unknown): RemoteAppConfig | null {
     ...(autoRefreshSeconds !== undefined ? { autoRefreshSeconds } : {}),
     ...(updatedAt ? { updatedAt } : {}),
     ...(pinAuth ? { pinAuth } : {}),
+    ...(theme ? { theme } : hasExplicitThemeNull ? { theme: null } : {}),
+    ...(pwaBrand ? { pwaBrand } : hasExplicitBrandNull ? { pwaBrand: null } : {}),
   };
 }
 
@@ -624,7 +650,7 @@ export async function saveRemoteAppConfigViaAppsScript(
   if (!res.ok || result.status !== 'success') {
     throw new Error(
       result.message ||
-        'পুরোনো Apps Script কোড চলছে — রিয়েল-টাইম পিন সিঙ্কের জন্য নতুন Apps Script (v3) কোডটি Google Sheet-এ আপডেট করুন।'
+        'পুরোনো Apps Script কোড চলছে — রিয়েল-টাইম পিন, রঙ ও সেটিংস সিঙ্কের জন্য নতুন Apps Script (v4) কোডটি Google Sheet-এ আপডেট করুন।'
     );
   }
   return parseRemoteAppConfig(result.appConfig);

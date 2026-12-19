@@ -1,15 +1,17 @@
 export const APPS_SCRIPT_BACKEND_CODE = `/*******************************************************
- * SUJAN GARMENTS PRICE LIST - GOOGLE APPS SCRIPT (v3)
+ * SUJAN GARMENTS PRICE LIST - GOOGLE APPS SCRIPT (v4)
  *
  * নতুন যেকোনো Google Sheet-এ ব্যবহারের নিয়ম (মাত্র ৩ ধাপ):
  *  ১. Extensions → Apps Script খুলে এই পুরো কোডটি পেস্ট করে Save করুন।
  *  ২. উপরের ফাংশন লিস্ট থেকে "setupSheet" সিলেক্ট করে Run চাপুন।
- *     (এতে "Products" হেডার ও "AppSettings" ট্যাব অটো তৈরি ও সাজিয়ে দেবে!)
+ *     (এতে "Products" হেডার ও "AppSettings" ট্যাব অটো তৈরি ও আপগ্রেড হবে!)
  *  ৩. Deploy → New deployment → Web app → Execute as: Me →
  *     Who has access: Anyone → Deploy → প্রাপ্ত URL অ্যাপে বসান।
  *
- * নিরাপত্তা:
- *  - অ্যাডমিন পিন Google Sheet-এর "AppSettings" ট্যাবে রাখা/বদলানো যাবে।
+ * রিয়েল-টাইম ফিচার (v4):
+ *  - অ্যাপ থেকে বা সরাসরি Google Sheet-এর "AppSettings" ট্যাব থেকে
+ *    দোকানের নাম, ঠিকানা, মোবাইল, রঙ (theme), অ্যাপের নাম ও অ্যাডমিন পিন
+ *    বদলালেই সব ফোনে সাথে সাথে রিয়েল-টাইম পরিবর্তন হয়ে যাবে!
  *  - সার্ভারে কখনো প্লেইনটেক্সট পিন ফেরত পাঠানো হয় না (শুধু salted SHA-256 hash)।
  *  - রিকভারি পিন কখনো Google Sheet-এ থাকে না (শুধু হ্যাশ কোডের ভেতর নিরাপদ)।
  *
@@ -24,6 +26,7 @@ var DEFAULT_PIN_HASH = "314c6d9a2a23155e0fdaf7ad7d26c7a01e80d6bc02baa2c6ce3dc1ee
 var RECOVERY_SALT = "sg_rec_v1:";
 var RECOVERY_HASH = "390c7772c63efb068de462cd811af5938a9e18db9977f15e10ce3e62d1f88ae4";
 var CONFIG_PROP_KEY = "APP_CONFIG_JSON";
+var FINGERPRINT_PROP_KEY = "APP_SETTINGS_FP";
 var PRODUCTS_SHEET_NAME = "Products";
 var SETTINGS_SHEET_NAME = "AppSettings";
 
@@ -41,30 +44,43 @@ var PRODUCT_HEADERS = [
   "updated_at"
 ];
 
-/**
- * Custom menu inside Google Sheets for 1-click auto setup.
- */
+var DEFAULT_SETTINGS_ROWS = [
+  ["shopName", "সুজন গার্মেন্টস", "অ্যাপের উপরের শিরোনামে দেখাবে"],
+  ["shopOwner", "পরিচালনায়ঃ সুজন | মোবাইল: 019122-88470", "মেমো ও ইনভয়েসে দেখাবে"],
+  ["shopAddress", "বাগানবাড়ি রোড, ভৈরব বাজার", "দোকানের ঠিকানা"],
+  ["autoRefreshSeconds", "15", "অটো সিঙ্ক সময় (সেকেন্ডে)"],
+  ["adminPin", "", "অ্যাডমিন পিন (এখানে বদলালেই সব ফোনে পুরোনো পিন সাথে সাথে বন্ধ হয়ে যাবে)"],
+  ["themePrimary", "", "মূল রঙ (যেমন: #2563eb বা ফাঁকা = ডিফল্ট রোজ)"],
+  ["themeHeaderBg", "", "উপরের হেডার রঙ (যেমন: #1d4ed8)"],
+  ["themeBottomNavBg", "", "নিচের মেনু বারের রঙ (যেমন: #1e40af)"],
+  ["themePageBg", "", "পেজের ব্যাকগ্রাউন্ড রঙ (যেমন: #f2f6fb)"],
+  ["themeTableHeaderBg", "", "টেবিল হেডারের রঙ (যেমন: #e8f0fe)"],
+  ["pwaAppName", "", "ইনস্টল করা অ্যাপের পূর্ণ নাম"],
+  ["pwaShortName", "", "ফোনের হোমস্ক্রিন শর্ট নাম (সর্বোচ্চ ১৪ অক্ষর)"],
+  ["pwaIconBg", "", "অ্যাপ আইকনের ব্যাকগ্রাউন্ড রঙ (যেমন: #e11d48)"],
+  ["updatedAt", "", "স্বয়ংক্রিয় আপডেট সময় (হাতে পরিবর্তন করার দরকার নেই)"],
+  ["securityNote", "RECOVERY_HIDDEN", "রিকভারি পিন নিরাপত্তার জন্য শিটে রাখা হয় না"]
+];
+
 function onOpen() {
   try {
     SpreadsheetApp.getUi()
       .createMenu("সুজন গার্মেন্টস")
-      .addItem("শিট অটো রেডি করুন (setupSheet)", "setupSheet")
+      .addItem("শিট অটো রেডি / আপগ্রেড করুন (setupSheet)", "setupSheet")
       .addToUi();
-  } catch (err) {
-    // Ignore when triggered outside UI
-  }
+  } catch (err) {}
 }
 
 /**
- * ONE-CLICK AUTO SETUP: Run this once on any blank Google Sheet!
- * Creates & formats Products + AppSettings tabs automatically.
+ * ONE-CLICK AUTO SETUP / UPGRADE:
+ * Run once on any blank OR existing Google Sheet!
+ * Creates Products header & adds any missing AppSettings rows safely.
  */
 function setupSheet() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var productsSheet = ensureProductsSheet_(ss);
   ensureSettingsSheet_(ss);
 
-  // Move Products tab first for easy daily use
   try {
     ss.setActiveSheet(productsSheet);
     ss.moveActiveSheet(1);
@@ -74,19 +90,16 @@ function setupSheet() {
 
   try {
     SpreadsheetApp.getUi().alert(
-      "অভিনন্দন! আপনার নতুন Google Sheet সফলভাবে রেডি হয়েছে।\\n\\n" +
-      "• Products ট্যাবে সব কলাম হেডার তৈরি হয়েছে।\\n" +
-      "• AppSettings ট্যাবে দোকানের তথ্য ও অ্যাডমিন পিন সেটিংস তৈরি হয়েছে (রিকভারি পিন শিটে রাখা হয়নি)।\\n\\n" +
-      "এখন Deploy → New deployment → Web app → Who has access: Anyone দিয়ে URL কপি করে অ্যাপে বসান।"
+      "অভিনন্দন! আপনার Google Sheet সফলভাবে রেডি/আপগ্রেড হয়েছে।\\n\\n" +
+      "• Products ট্যাবে সব কলাম হেডার প্রস্তুত।\\n" +
+      "• AppSettings ট্যাবে নাম, ঠিকানা, রঙ ও অ্যাডমিন পিন সেটিংস প্রস্তুত (রিকভারি পিন শিটে রাখা হয়নি)।\\n\\n" +
+      "এখন Deploy → Manage deployments / New deployment → Web app → Who has access: Anyone দিয়ে URL অ্যাপে বসান।"
     );
-  } catch (err) {
-    // Triggered from Apps Script editor (no sheet alert UI)
-  }
+  } catch (err) {}
 
   return "SUCCESS: Products & AppSettings tabs are ready!";
 }
 
-// Alias for convenience
 function setupNewSheet() {
   return setupSheet();
 }
@@ -105,8 +118,7 @@ function ensureProductsSheet_(ss) {
 
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, PRODUCT_HEADERS.length).setValues([PRODUCT_HEADERS]);
-    var headerRange = sheet.getRange(1, 1, 1, PRODUCT_HEADERS.length);
-    headerRange
+    sheet.getRange(1, 1, 1, PRODUCT_HEADERS.length)
       .setBackground("#e11d48")
       .setFontColor("#ffffff")
       .setFontWeight("bold")
@@ -130,16 +142,7 @@ function ensureSettingsSheet_(ss) {
   }
 
   if (sheet.getLastRow() === 0) {
-    var rows = [
-      ["setting_key", "value", "note (নির্দেশনা)"],
-      ["shopName", "সুজন গার্মেন্টস", "অ্যাপের উপরের শিরোনামে দেখাবে"],
-      ["shopOwner", "পরিচালনায়ঃ সুজন | মোবাইল: 019122-88470", "মেমো ও ইনভয়েসে দেখাবে"],
-      ["shopAddress", "বাগানবাড়ি রোড, ভৈরব বাজার", "দোকানের ঠিকানা"],
-      ["autoRefreshSeconds", "15", "অটো সিঙ্ক সময় (সেকেন্ডে)"],
-      ["adminPin", "", "অ্যাডমিন পিন (এখানে বদলালেই সব ফোনে সাথে সাথে বদলে যাবে; ফাঁকা থাকলে ডিফল্ট বা অ্যাপের পিন চলবে)"],
-      ["updatedAt", String(Date.now()), "স্বয়ংক্রিয় আপডেট সময় (পরিবর্তন করবেন না)"],
-      ["securityNote", "RECOVERY_HIDDEN", "রিকভারি পিন নিরাপত্তার জন্য শিটে রাখা হয় না"]
-    ];
+    var rows = [["setting_key", "value", "note (নির্দেশনা)"]].concat(DEFAULT_SETTINGS_ROWS);
     sheet.getRange(1, 1, rows.length, 3).setValues(rows);
     sheet.getRange(1, 1, 1, 3)
       .setBackground("#0f172a")
@@ -147,10 +150,30 @@ function ensureSettingsSheet_(ss) {
       .setFontWeight("bold");
     sheet.setRowHeight(1, 30);
     sheet.setFrozenRows(1);
-    sheet.setColumnWidth(1, 170);
-    sheet.setColumnWidth(2, 260);
-    sheet.setColumnWidth(3, 390);
+    sheet.setColumnWidth(1, 175);
+    sheet.setColumnWidth(2, 265);
+    sheet.setColumnWidth(3, 410);
     sheet.getRange(2, 2, rows.length - 1, 1).setNumberFormat("@");
+    return sheet;
+  }
+
+  // Upgrade existing AppSettings safely by appending any new missing keys
+  var existingKeys = {};
+  var lastRow = sheet.getLastRow();
+  if (lastRow >= 2) {
+    var vals = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (var i = 0; i < vals.length; i++) {
+      var k = String(vals[i][0] || "").trim();
+      if (k) existingKeys[k] = true;
+    }
+  }
+  for (var j = 0; j < DEFAULT_SETTINGS_ROWS.length; j++) {
+    var defRow = DEFAULT_SETTINGS_ROWS[j];
+    if (!existingKeys[defRow[0]]) {
+      var r = sheet.getLastRow() + 1;
+      sheet.getRange(r, 1, 1, 3).setValues([defRow]);
+      sheet.getRange(r, 2).setNumberFormat("@");
+    }
   }
   return sheet;
 }
@@ -212,6 +235,11 @@ function normDigits_(s) {
   return out.replace(/\\s+/g, "");
 }
 
+function validHex_(s) {
+  var t = String(s || "").trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(t) ? t : "";
+}
+
 function readStoredPropsConfig_() {
   try {
     var raw = PropertiesService.getScriptProperties().getProperty(CONFIG_PROP_KEY);
@@ -222,12 +250,59 @@ function readStoredPropsConfig_() {
   }
 }
 
+function buildThemeFromMap_(sheetMap, storedTheme) {
+  var out = {};
+  var mapKeys = [
+    ["themePrimary", "primary"],
+    ["themeHeaderBg", "headerBg"],
+    ["themeBottomNavBg", "bottomNavBg"],
+    ["themePageBg", "pageBg"],
+    ["themeTableHeaderBg", "tableHeaderBg"]
+  ];
+  var hasSheetThemeRow = false;
+  for (var i = 0; i < mapKeys.length; i++) {
+    var sk = mapKeys[i][0];
+    var tk = mapKeys[i][1];
+    if (Object.prototype.hasOwnProperty.call(sheetMap, sk)) {
+      hasSheetThemeRow = true;
+      var v = validHex_(sheetMap[sk]);
+      if (v) out[tk] = v;
+    }
+  }
+  if (!hasSheetThemeRow && storedTheme && typeof storedTheme === "object") {
+    return storedTheme;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function buildBrandFromMap_(sheetMap, storedBrand) {
+  var out = {};
+  var appName = String(sheetMap.pwaAppName || "").trim();
+  var shortName = String(sheetMap.pwaShortName || "").trim();
+  var iconBg = validHex_(sheetMap.pwaIconBg);
+  var hasSheetBrandRow =
+    Object.prototype.hasOwnProperty.call(sheetMap, "pwaAppName") ||
+    Object.prototype.hasOwnProperty.call(sheetMap, "pwaShortName") ||
+    Object.prototype.hasOwnProperty.call(sheetMap, "pwaIconBg");
+
+  if (appName) out.appName = appName.slice(0, 80);
+  if (shortName) out.shortName = shortName.slice(0, 14);
+  if (iconBg) out.iconBg = iconBg;
+
+  if (!hasSheetBrandRow && storedBrand && typeof storedBrand === "object") {
+    return storedBrand;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 /**
- * Builds authoritative live appConfig from AppSettings sheet + PropertiesService.
- * NEVER exposes plaintext adminPin over HTTP — only salted SHA-256 hash!
+ * Authoritative live appConfig built from Google Sheet AppSettings + PropertiesService.
+ * Automatically bumps updatedAt whenever ANY cell in AppSettings changes!
+ * NEVER sends plaintext adminPin over HTTP — only salted SHA-256 hash.
  */
 function readAppConfig_(ss) {
   var spreadsheet = ss || SpreadsheetApp.getActiveSpreadsheet();
+  var props = PropertiesService.getScriptProperties();
   var stored = readStoredPropsConfig_() || {};
   var sheetMap = readSettingsMap_(spreadsheet);
   var sheetPin = normDigits_(sheetMap.adminPin || "");
@@ -237,41 +312,94 @@ function readAppConfig_(ss) {
   var sheetTs = Number(sheetMap.updatedAt) || 0;
   if (sheetTs > cfgUpdatedAt) cfgUpdatedAt = sheetTs;
 
-  // If adminPin is set directly in Google Sheet AppSettings tab, hash it immediately
-  // so editing the cell in Google Sheet instantly updates every phone globally!
+  // Hash sheet adminPin immediately if set
   if (sheetPin && sheetPin.length >= 4) {
-    var derivedSalt = "a" + sha256Hex_("sg_sheet_v3:" + spreadsheet.getId() + ":" + sheetPin).slice(0, 15);
+    var derivedSalt = "a" + sha256Hex_("sg_sheet_v4:" + spreadsheet.getId() + ":" + sheetPin).slice(0, 15);
     var derivedHash = sha256Hex_(derivedSalt + ":" + sheetPin);
     if (basePinAuth.masterPinHash !== derivedHash) {
       basePinAuth.masterPinSalt = derivedSalt;
       basePinAuth.masterPinHash = derivedHash;
-      var bumped = Date.now();
-      basePinAuth.updatedAt = bumped;
-      cfgUpdatedAt = bumped;
+      var pinTs = Date.now();
+      basePinAuth.updatedAt = pinTs;
+      cfgUpdatedAt = pinTs;
       try {
-        writeSettingsKey_(spreadsheet, "updatedAt", String(bumped));
         stored.pinAuth = basePinAuth;
-        stored.updatedAt = bumped;
-        PropertiesService.getScriptProperties().setProperty(CONFIG_PROP_KEY, JSON.stringify(stored));
+        stored.updatedAt = pinTs;
+        props.setProperty(CONFIG_PROP_KEY, JSON.stringify(stored));
+        writeSettingsKey_(spreadsheet, "updatedAt", String(pinTs));
       } catch (err) {}
     }
   }
 
-  var hasPinAuth = Boolean(
-    (basePinAuth.masterPinSalt && basePinAuth.masterPinHash) ||
-    basePinAuth.twoStepEnabled !== undefined ||
-    basePinAuth.twoStepHash ||
-    basePinAuth.updatedAt
-  );
+  var themeObj = buildThemeFromMap_(sheetMap, stored.theme || null);
+  var brandObj = buildBrandFromMap_(sheetMap, stored.pwaBrand || null);
 
   var result = {
     shopName: sheetMap.shopName || stored.shopName || "",
     shopOwner: sheetMap.shopOwner !== undefined && sheetMap.shopOwner !== "" ? sheetMap.shopOwner : (stored.shopOwner || ""),
     shopAddress: sheetMap.shopAddress !== undefined && sheetMap.shopAddress !== "" ? sheetMap.shopAddress : (stored.shopAddress || ""),
     autoRefreshSeconds: Number(sheetMap.autoRefreshSeconds) || stored.autoRefreshSeconds || 15,
-    updatedAt: cfgUpdatedAt || 0,
-    ...(hasPinAuth ? { pinAuth: basePinAuth } : {})
+    updatedAt: cfgUpdatedAt || 0
   };
+
+  if (
+    (basePinAuth.masterPinSalt && basePinAuth.masterPinHash) ||
+    basePinAuth.twoStepEnabled !== undefined ||
+    basePinAuth.twoStepHash ||
+    basePinAuth.updatedAt
+  ) {
+    result.pinAuth = basePinAuth;
+  }
+  var hasThemeKeys =
+    Object.prototype.hasOwnProperty.call(sheetMap, "themePrimary") ||
+    Object.prototype.hasOwnProperty.call(sheetMap, "themeHeaderBg") ||
+    Object.prototype.hasOwnProperty.call(sheetMap, "themeBottomNavBg") ||
+    Object.prototype.hasOwnProperty.call(sheetMap, "themePageBg") ||
+    Object.prototype.hasOwnProperty.call(sheetMap, "themeTableHeaderBg");
+  var hasBrandKeys =
+    Object.prototype.hasOwnProperty.call(sheetMap, "pwaAppName") ||
+    Object.prototype.hasOwnProperty.call(sheetMap, "pwaShortName") ||
+    Object.prototype.hasOwnProperty.call(sheetMap, "pwaIconBg");
+  if (themeObj || hasThemeKeys) result.theme = themeObj || null;
+  if (brandObj || hasBrandKeys) result.pwaBrand = brandObj || null;
+
+  // Auto-detect ANY manual edit in AppSettings sheet and bump updatedAt
+  var fpInput = JSON.stringify({
+    n: result.shopName,
+    o: result.shopOwner,
+    a: result.shopAddress,
+    r: result.autoRefreshSeconds,
+    t: themeObj || null,
+    b: brandObj || null,
+    p: basePinAuth.masterPinHash || "",
+    tw: basePinAuth.twoStepHash || "",
+    te: Boolean(basePinAuth.twoStepEnabled)
+  });
+  var fp = sha256Hex_(fpInput);
+  var prevFp = props.getProperty(FINGERPRINT_PROP_KEY) || "";
+  if (prevFp && prevFp !== fp) {
+    var bump = Date.now();
+    result.updatedAt = bump;
+    if (result.pinAuth) result.pinAuth.updatedAt = bump;
+    try {
+      stored.shopName = result.shopName;
+      stored.shopOwner = result.shopOwner;
+      stored.shopAddress = result.shopAddress;
+      stored.autoRefreshSeconds = result.autoRefreshSeconds;
+      stored.theme = themeObj;
+      stored.pwaBrand = brandObj;
+      stored.pinAuth = basePinAuth;
+      stored.updatedAt = bump;
+      props.setProperty(CONFIG_PROP_KEY, JSON.stringify(stored));
+      props.setProperty(FINGERPRINT_PROP_KEY, fp);
+      writeSettingsKey_(spreadsheet, "updatedAt", String(bump));
+    } catch (err) {}
+  } else if (!prevFp) {
+    try {
+      props.setProperty(FINGERPRINT_PROP_KEY, fp);
+    } catch (err) {}
+  }
+
   return result;
 }
 
@@ -319,7 +447,6 @@ function doGet(e) {
   var action = e && e.parameter && e.parameter.action ? String(e.parameter.action) : "";
   var appConfig = readAppConfig_(ss);
 
-  // Ultra-fast lightweight endpoint for instant online-only Settings PIN verification
   if (action === "getConfig" || action === "pingConfig") {
     return jsonOut_({
       status: "success",
@@ -381,7 +508,6 @@ function doPost(e) {
     var payload = JSON.parse(e.postData.contents || "{}");
     var action = payload.action || "addPrice";
 
-    // Server-side live PIN & 2-step check (old cached PINs ALWAYS fail here!)
     if (action === "verifyPin") {
       var liveCfg = readAppConfig_(ss);
       var check = verifyPinPair_(liveCfg, payload.pin, payload.twoStepCode, !payload.checkTwoStep);
@@ -416,42 +542,79 @@ function doPost(e) {
         nextPinAuth.updatedAt = nowTs;
       }
 
+      var nextTheme = incoming.theme !== undefined
+        ? (incoming.theme && typeof incoming.theme === "object" ? incoming.theme : null)
+        : (existing.theme || null);
+      var nextBrand = incoming.pwaBrand !== undefined
+        ? (incoming.pwaBrand && typeof incoming.pwaBrand === "object" ? incoming.pwaBrand : null)
+        : (existing.pwaBrand || null);
+
       var nextCfg = {
         shopName: incoming.shopName !== undefined ? String(incoming.shopName).trim() : (existing.shopName || ""),
         shopOwner: incoming.shopOwner !== undefined ? String(incoming.shopOwner).trim() : (existing.shopOwner || ""),
         shopAddress: incoming.shopAddress !== undefined ? String(incoming.shopAddress).trim() : (existing.shopAddress || ""),
         autoRefreshSeconds: typeof incoming.autoRefreshSeconds === "number" ? incoming.autoRefreshSeconds : (existing.autoRefreshSeconds || 15),
         updatedAt: nowTs,
-        pinAuth: nextPinAuth
+        pinAuth: nextPinAuth,
+        theme: nextTheme,
+        pwaBrand: nextBrand
       };
 
-      // Sync to PropertiesService
-      PropertiesService.getScriptProperties().setProperty(CONFIG_PROP_KEY, JSON.stringify(nextCfg));
-
-      // Mirror non-secret info & adminPin to Google Sheet AppSettings tab
+      // Save all details directly in Google Sheet AppSettings tab
       if (nextCfg.shopName) writeSettingsKey_(ss, "shopName", nextCfg.shopName);
       writeSettingsKey_(ss, "shopOwner", nextCfg.shopOwner);
       writeSettingsKey_(ss, "shopAddress", nextCfg.shopAddress);
       writeSettingsKey_(ss, "autoRefreshSeconds", String(nextCfg.autoRefreshSeconds));
       writeSettingsKey_(ss, "updatedAt", String(nowTs));
 
+      if (incoming.theme !== undefined) {
+        writeSettingsKey_(ss, "themePrimary", nextTheme && nextTheme.primary ? validHex_(nextTheme.primary) : "");
+        writeSettingsKey_(ss, "themeHeaderBg", nextTheme && nextTheme.headerBg ? validHex_(nextTheme.headerBg) : "");
+        writeSettingsKey_(ss, "themeBottomNavBg", nextTheme && nextTheme.bottomNavBg ? validHex_(nextTheme.bottomNavBg) : "");
+        writeSettingsKey_(ss, "themePageBg", nextTheme && nextTheme.pageBg ? validHex_(nextTheme.pageBg) : "");
+        writeSettingsKey_(ss, "themeTableHeaderBg", nextTheme && nextTheme.tableHeaderBg ? validHex_(nextTheme.tableHeaderBg) : "");
+      }
+
+      if (incoming.pwaBrand !== undefined) {
+        writeSettingsKey_(ss, "pwaAppName", nextBrand && nextBrand.appName ? String(nextBrand.appName).trim().slice(0, 80) : "");
+        writeSettingsKey_(ss, "pwaShortName", nextBrand && nextBrand.shortName ? String(nextBrand.shortName).trim().slice(0, 14) : "");
+        writeSettingsKey_(ss, "pwaIconBg", nextBrand && nextBrand.iconBg ? validHex_(nextBrand.iconBg) : "");
+      }
+
       if (payload.newPlainPin !== undefined && String(payload.newPlainPin).trim() !== "") {
         var cleanNewPin = normDigits_(payload.newPlainPin);
         if (cleanNewPin.length >= 4) {
           writeSettingsKey_(ss, "adminPin", cleanNewPin);
-          var syncedSalt = "a" + sha256Hex_("sg_sheet_v3:" + ss.getId() + ":" + cleanNewPin).slice(0, 15);
+          var syncedSalt = "a" + sha256Hex_("sg_sheet_v4:" + ss.getId() + ":" + cleanNewPin).slice(0, 15);
           var syncedHash = sha256Hex_(syncedSalt + ":" + cleanNewPin);
           nextCfg.pinAuth = Object.assign({}, nextCfg.pinAuth || {}, {
             masterPinSalt: syncedSalt,
             masterPinHash: syncedHash,
             updatedAt: nowTs
           });
-          PropertiesService.getScriptProperties().setProperty(CONFIG_PROP_KEY, JSON.stringify(nextCfg));
         }
-      } else if (incoming.pinAuth && incoming.pinAuth.masterPinHash) {
-        // Clear old sheet adminPin so a stale sheet value can never override the new app PIN
+      } else if (
+        incoming.pinAuth &&
+        incoming.pinAuth.masterPinHash &&
+        (!existing.pinAuth || incoming.pinAuth.masterPinHash !== existing.pinAuth.masterPinHash)
+      ) {
         writeSettingsKey_(ss, "adminPin", "");
       }
+
+      var props = PropertiesService.getScriptProperties();
+      props.setProperty(CONFIG_PROP_KEY, JSON.stringify(nextCfg));
+      var fpAfter = sha256Hex_(JSON.stringify({
+        n: nextCfg.shopName,
+        o: nextCfg.shopOwner,
+        a: nextCfg.shopAddress,
+        r: nextCfg.autoRefreshSeconds,
+        t: nextCfg.theme || null,
+        b: nextCfg.pwaBrand || null,
+        p: nextCfg.pinAuth ? (nextCfg.pinAuth.masterPinHash || "") : "",
+        tw: nextCfg.pinAuth ? (nextCfg.pinAuth.twoStepHash || "") : "",
+        te: Boolean(nextCfg.pinAuth && nextCfg.pinAuth.twoStepEnabled)
+      }));
+      props.setProperty(FINGERPRINT_PROP_KEY, fpAfter);
 
       SpreadsheetApp.flush();
       return jsonOut_({ status: "success", appConfig: nextCfg });
