@@ -429,6 +429,21 @@ function parseRemoteAppConfig(raw: unknown): RemoteAppConfig | null {
     typeof obj.autoRefreshSeconds === 'number' && Number.isFinite(obj.autoRefreshSeconds)
       ? Math.max(0, Math.min(3600, Math.round(obj.autoRefreshSeconds)))
       : undefined;
+  const appsScriptUrl =
+    typeof obj.appsScriptUrl === 'string' &&
+    /^https:\/\/script\.google(usercontent)?\.com\//i.test(obj.appsScriptUrl.trim())
+      ? obj.appsScriptUrl.trim()
+      : undefined;
+  const scriptVersion =
+    typeof obj.scriptVersion === 'number' && Number.isFinite(obj.scriptVersion)
+      ? Math.round(obj.scriptVersion)
+      : undefined;
+  const githubAutoSync =
+    typeof obj.githubAutoSync === 'boolean' ? obj.githubAutoSync : undefined;
+  const githubRepo =
+    typeof obj.githubRepo === 'string' && obj.githubRepo.trim()
+      ? obj.githubRepo.trim().slice(0, 120)
+      : undefined;
   if (
     !shopName &&
     shopOwner === undefined &&
@@ -438,6 +453,9 @@ function parseRemoteAppConfig(raw: unknown): RemoteAppConfig | null {
     !hasExplicitThemeNull &&
     !pwaBrand &&
     !hasExplicitBrandNull &&
+    !appsScriptUrl &&
+    !scriptVersion &&
+    githubAutoSync === undefined &&
     !updatedAt
   ) {
     return null;
@@ -451,6 +469,10 @@ function parseRemoteAppConfig(raw: unknown): RemoteAppConfig | null {
     ...(pinAuth ? { pinAuth } : {}),
     ...(theme ? { theme } : hasExplicitThemeNull ? { theme: null } : {}),
     ...(pwaBrand ? { pwaBrand } : hasExplicitBrandNull ? { pwaBrand: null } : {}),
+    ...(appsScriptUrl ? { appsScriptUrl } : {}),
+    ...(scriptVersion ? { scriptVersion } : {}),
+    ...(githubAutoSync !== undefined ? { githubAutoSync } : {}),
+    ...(githubRepo ? { githubRepo } : {}),
   };
 }
 
@@ -623,14 +645,22 @@ export async function verifyPinViaAppsScript(
   }
 }
 
-export async function saveRemoteAppConfigViaAppsScript(
+export interface AppsScriptGitHubSyncResult {
+  ok: boolean;
+  skipped?: boolean;
+  message?: string;
+  files?: string[];
+}
+
+export async function saveRemoteAppConfigDetailed(
   appsScriptUrl: string,
   currentPin: string,
   appConfig: RemoteAppConfig,
   currentTwoStepCode?: string,
   recoveryCode?: string,
-  newPlainPin?: string
-): Promise<RemoteAppConfig | null> {
+  newPlainPin?: string,
+  commitMessage?: string
+): Promise<{ appConfig: RemoteAppConfig | null; githubSync: AppsScriptGitHubSyncResult | null }> {
   const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
   const separator = url.includes('?') ? '&' : '?';
   const res = await fetch(`${url}${separator}action=saveAppConfig&t=${Date.now()}`, {
@@ -642,6 +672,7 @@ export async function saveRemoteAppConfigViaAppsScript(
       ...(currentTwoStepCode ? { currentTwoStepCode } : {}),
       ...(recoveryCode ? { recoveryCode } : {}),
       ...(newPlainPin ? { newPlainPin } : {}),
+      ...(commitMessage ? { commitMessage } : {}),
       appConfig,
     }),
     cache: 'no-store',
@@ -650,8 +681,100 @@ export async function saveRemoteAppConfigViaAppsScript(
   if (!res.ok || result.status !== 'success') {
     throw new Error(
       result.message ||
-        'পুরোনো Apps Script কোড চলছে — রিয়েল-টাইম পিন, রঙ ও সেটিংস সিঙ্কের জন্য নতুন Apps Script (v4) কোডটি Google Sheet-এ আপডেট করুন।'
+        'পুরোনো Apps Script কোড চলছে — যেকোনো ডিভাইস থেকে রিয়েল-টাইম পিন, রঙ ও GitHub আপডেটের জন্য নতুন Apps Script (v5) কোডটি Google Sheet-এ আপডেট করুন।'
     );
+  }
+  const ghRaw = result.githubSync;
+  const githubSync: AppsScriptGitHubSyncResult | null =
+    ghRaw && typeof ghRaw === 'object'
+      ? {
+          ok: Boolean(ghRaw.ok),
+          skipped: Boolean(ghRaw.skipped),
+          message: typeof ghRaw.message === 'string' ? ghRaw.message : undefined,
+          files: Array.isArray(ghRaw.files) ? ghRaw.files.map(String) : undefined,
+        }
+      : null;
+  return {
+    appConfig: parseRemoteAppConfig(result.appConfig),
+    githubSync,
+  };
+}
+
+export async function saveRemoteAppConfigViaAppsScript(
+  appsScriptUrl: string,
+  currentPin: string,
+  appConfig: RemoteAppConfig,
+  currentTwoStepCode?: string,
+  recoveryCode?: string,
+  newPlainPin?: string
+): Promise<RemoteAppConfig | null> {
+  const { appConfig: saved } = await saveRemoteAppConfigDetailed(
+    appsScriptUrl,
+    currentPin,
+    appConfig,
+    currentTwoStepCode,
+    recoveryCode,
+    newPlainPin
+  );
+  return saved;
+}
+
+export async function saveGitHubBridgeViaAppsScript(
+  appsScriptUrl: string,
+  currentPin: string,
+  repo: string,
+  branch: string,
+  token: string,
+  currentTwoStepCode?: string
+): Promise<{ appConfig: RemoteAppConfig | null; githubSync: AppsScriptGitHubSyncResult | null }> {
+  const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
+  const separator = url.includes('?') ? '&' : '?';
+  const res = await fetch(`${url}${separator}action=saveGitHubBridge&t=${Date.now()}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'saveGitHubBridge',
+      currentPin,
+      ...(currentTwoStepCode ? { currentTwoStepCode } : {}),
+      repo,
+      branch,
+      token,
+    }),
+    cache: 'no-store',
+  });
+  const result = await res.json().catch(() => ({}));
+  if (!res.ok || result.status !== 'success') {
+    throw new Error(
+      result.message ||
+        'সার্ভার-সাইড GitHub Auto-Sync চালু করতে নতুন Apps Script (v5) কোডটি Google Sheet-এ Deploy করুন।'
+    );
+  }
+  return {
+    appConfig: parseRemoteAppConfig(result.appConfig),
+    githubSync: result.githubSync || null,
+  };
+}
+
+export async function clearGitHubBridgeViaAppsScript(
+  appsScriptUrl: string,
+  currentPin: string,
+  currentTwoStepCode?: string
+): Promise<RemoteAppConfig | null> {
+  const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
+  const separator = url.includes('?') ? '&' : '?';
+  const res = await fetch(`${url}${separator}action=clearGitHubBridge&t=${Date.now()}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'clearGitHubBridge',
+      currentPin,
+      ...(currentTwoStepCode ? { currentTwoStepCode } : {}),
+    }),
+    cache: 'no-store',
+  });
+  const result = await res.json().catch(() => ({}));
+  if (!res.ok || result.status !== 'success') {
+    throw new Error(result.message || 'GitHub Auto-Sync বন্ধ করা যায়নি।');
   }
   return parseRemoteAppConfig(result.appConfig);
 }

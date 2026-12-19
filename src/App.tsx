@@ -27,7 +27,7 @@ import {
   fetchRemoteAppConfigFast,
   inferSheetSchemaFromRows,
   mutateAppsScriptRow,
-  saveRemoteAppConfigViaAppsScript,
+  saveRemoteAppConfigDetailed,
   verifyPinViaAppsScript,
 } from './utils/googleSheets';
 import {
@@ -70,6 +70,13 @@ const PENDING_SYNC_KEY = 'sujan_pricelist_pending_sync_v1';
 
 const DEFAULT_APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbw2mshfknelM4G2n4lVvgSCgY2qCi3ev4Z9oHXCylXwOP6mP8aHh8pyfzpRFE9UZgbjVQ/exec';
+
+export interface LiveServerStatus {
+  reachable: boolean;
+  scriptVersion: number;
+  githubAutoSync: boolean;
+  githubRepo: string;
+}
 
 interface PendingMutation {
   action: 'addPrice' | 'editPrice';
@@ -298,6 +305,12 @@ export default function App() {
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [settingsCheckingOnline, setSettingsCheckingOnline] = useState(false);
   const [settingsOnlineError, setSettingsOnlineError] = useState<string | null>(null);
+  const [serverStatus, setServerStatus] = useState<LiveServerStatus>({
+    reachable: false,
+    scriptVersion: 0,
+    githubAutoSync: false,
+    githubRepo: '',
+  });
   const settingsFetchSeqRef = useRef(0);
 
   // Immediately wipe any legacy localStorage PIN caches from older app versions on every device
@@ -435,7 +448,26 @@ export default function App() {
         setSourcePendingSync(false);
         setLastError(null);
 
-        // Apply real-time global shop info, theme, PWA brand & salted PIN/2-step hashes from Apps Script v4
+        // Track live Apps Script version & server-side GitHub auto-sync status
+        if (targetConfig.mode === 'apps_script' && sanitizeShopId(targetConfig.shopId) === 'main') {
+          if (remoteAppConfig) {
+            setServerStatus({
+              reachable: true,
+              scriptVersion: remoteAppConfig.scriptVersion || 4,
+              githubAutoSync: Boolean(remoteAppConfig.githubAutoSync),
+              githubRepo: remoteAppConfig.githubRepo || '',
+            });
+          } else {
+            setServerStatus({
+              reachable: true,
+              scriptVersion: 1,
+              githubAutoSync: false,
+              githubRepo: '',
+            });
+          }
+        }
+
+        // Apply real-time global shop info, theme, PWA brand, Apps Script URL & salted PIN/2-step hashes from Apps Script v5
         if (remoteAppConfig && sanitizeShopId(targetConfig.shopId) === 'main') {
           setLiveAuthoritativePinAuth(remoteAppConfig.pinAuth ?? null);
           const remoteTs = remoteAppConfig.updatedAt || 0;
@@ -453,8 +485,14 @@ export default function App() {
                 : remoteAppConfig.theme !== undefined
                   ? remoteAppConfig.theme
                   : targetConfig.theme;
+            const remoteScriptUrl = remoteAppConfig.appsScriptUrl?.trim() || '';
+            const validRemoteScriptUrl =
+              remoteScriptUrl && /^https:\/\/script\.google(usercontent)?\.com\//i.test(remoteScriptUrl)
+                ? remoteScriptUrl
+                : '';
             const updatedCfg: SheetConfig = {
               ...targetConfig,
+              ...(validRemoteScriptUrl ? { appsScriptUrl: validRemoteScriptUrl } : {}),
               ...(remoteAppConfig.shopName ? { shopName: remoteAppConfig.shopName } : {}),
               ...(remoteAppConfig.shopOwner !== undefined
                 ? { shopOwner: remoteAppConfig.shopOwner }
@@ -886,13 +924,38 @@ export default function App() {
         setLiveAuthoritativePinAuth(freshestPinAuth);
       }
 
-      // Immediately reflect freshest Apps Script v4 shop info, colors & app name when opening Settings
+      // Update live server version & GitHub auto-sync status badge
+      if (sanitizeShopId(current.shopId) === 'main') {
+        if (scriptCfg) {
+          setServerStatus({
+            reachable: true,
+            scriptVersion: scriptCfg.scriptVersion || 4,
+            githubAutoSync: Boolean(scriptCfg.githubAutoSync),
+            githubRepo: scriptCfg.githubRepo || '',
+          });
+        } else if (hasScript && liveReached) {
+          setServerStatus((prev) => ({
+            reachable: prev.reachable,
+            scriptVersion: prev.scriptVersion || 1,
+            githubAutoSync: false,
+            githubRepo: '',
+          }));
+        }
+      }
+
+      // Immediately reflect freshest Apps Script v5 shop info, colors, app name & Apps Script URL when opening Settings
       if (scriptCfg && sanitizeShopId(current.shopId) === 'main') {
         const scriptTs = scriptCfg.updatedAt || 0;
         const localTs = current.configUpdatedAt || 0;
         if (scriptTs > localTs) {
+          const remoteScriptUrl = scriptCfg.appsScriptUrl?.trim() || '';
+          const validRemoteScriptUrl =
+            remoteScriptUrl && /^https:\/\/script\.google(usercontent)?\.com\//i.test(remoteScriptUrl)
+              ? remoteScriptUrl
+              : '';
           const mergedScriptCfg: SheetConfig = {
             ...current,
+            ...(validRemoteScriptUrl ? { appsScriptUrl: validRemoteScriptUrl } : {}),
             ...(scriptCfg.shopName ? { shopName: scriptCfg.shopName } : {}),
             ...(scriptCfg.shopOwner !== undefined ? { shopOwner: scriptCfg.shopOwner } : {}),
             ...(scriptCfg.shopAddress !== undefined ? { shopAddress: scriptCfg.shopAddress } : {}),
@@ -986,7 +1049,7 @@ export default function App() {
 
     if (navigator.onLine && cfg.mode === 'apps_script' && cfg.appsScriptUrl.trim()) {
       try {
-        const saved: RemoteAppConfig | null = await saveRemoteAppConfigViaAppsScript(
+        const { appConfig: saved, githubSync } = await saveRemoteAppConfigDetailed(
           cfg.appsScriptUrl,
           '',
           {
@@ -999,18 +1062,30 @@ export default function App() {
           },
           undefined,
           recoveryCode,
-          newPlainPin
+          newPlainPin,
+          'Reset Master PIN hash via recovery code'
         );
         if (saved?.pinAuth) {
           committedPinAuth = saved.pinAuth;
         }
+        if (saved) {
+          setServerStatus({
+            reachable: true,
+            scriptVersion: saved.scriptVersion || 4,
+            githubAutoSync: Boolean(saved.githubAutoSync),
+            githubRepo: saved.githubRepo || '',
+          });
+        }
         appsScriptSynced = true;
+        if (githubSync?.ok) {
+          githubSynced = true;
+        }
       } catch {
         // ignore if older Apps Script version deployed
       }
     }
 
-    if (navigator.onLine && isGitHubSyncConfigured(ghSettings)) {
+    if (!githubSynced && navigator.onLine && isGitHubSyncConfigured(ghSettings)) {
       try {
         // Temporarily ensure RAM holds new hash only if Apps Script accepted OR GitHub is the sole target
         setLiveAuthoritativePinAuth(committedPinAuth);
@@ -1044,7 +1119,7 @@ export default function App() {
       showToast('রিকভারিতে নতুন পিন GitHub-এর মূল ফাইলে আপডেট হয়েছে');
       return true;
     }
-    showToast('সার্ভারে নতুন পিন সেভ হয়নি — নতুন Apps Script (v4) Deploy করুন বা GitHub কানেক্ট করুন');
+    showToast('সার্ভারে নতুন পিন সেভ হয়নি — নতুন Apps Script (v5) Deploy করুন বা GitHub কানেক্ট করুন');
     return false;
   };
 
@@ -1611,6 +1686,8 @@ export default function App() {
             shopProfiles={shopProfiles}
             sessionAuth={sessionAuth}
             onUpdateSessionAuth={setSessionAuth}
+            serverStatus={serverStatus}
+            onUpdateServerStatus={setServerStatus}
             onSwitchShop={handleSwitchShop}
             onSaveShopProfile={handleSaveShopProfile}
             onDeleteShopProfile={handleDeleteShopProfile}

@@ -89,6 +89,10 @@ export interface RemoteAppConfig {
   pinAuth?: RemotePinAuth;
   theme?: ThemeConfig | null;
   pwaBrand?: PwaBrandConfig | null;
+  appsScriptUrl?: string;
+  scriptVersion?: number;
+  githubAutoSync?: boolean;
+  githubRepo?: string;
 }
 
 export interface SheetConfig {

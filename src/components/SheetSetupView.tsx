@@ -44,9 +44,12 @@ import {
 } from '../types/pricelist';
 import { SettingsSessionAuth } from './PinLockModal';
 import { PwaBrandPanel, ThemeCustomizerPanel, ThemeSaveResult } from './ThemeAndBrandPanels';
+import type { LiveServerStatus } from '../App';
 import {
+  clearGitHubBridgeViaAppsScript,
   normalizeImageUrl,
-  saveRemoteAppConfigViaAppsScript,
+  saveGitHubBridgeViaAppsScript,
+  saveRemoteAppConfigDetailed,
 } from '../utils/googleSheets';
 import {
   buildCustomerShareUrl,
@@ -96,6 +99,8 @@ interface SheetSetupViewProps {
   shopProfiles: ShopProfile[];
   sessionAuth?: SettingsSessionAuth | null;
   onUpdateSessionAuth?: (auth: SettingsSessionAuth | null) => void;
+  serverStatus?: LiveServerStatus;
+  onUpdateServerStatus?: (status: LiveServerStatus) => void;
   onSwitchShop: (shopId: string) => Promise<void>;
   onSaveShopProfile: (profile: ShopProfile) => void;
   onDeleteShopProfile: (shopId: string) => void;
@@ -139,6 +144,8 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   shopProfiles,
   sessionAuth,
   onUpdateSessionAuth,
+  serverStatus,
+  onUpdateServerStatus,
   onSwitchShop,
   onSaveShopProfile,
   onDeleteShopProfile,
@@ -694,6 +701,8 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       pinAuth?: RemotePinAuth;
       includeTheme?: boolean;
       includeBrand?: boolean;
+      includeAppsScriptUrl?: boolean;
+      targetAppsScriptUrl?: string;
       commitMessage?: string;
     }
   ): Promise<{
@@ -710,12 +719,13 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
     const effectivePin = opts?.currentPin ?? sessionAuth?.pin ?? '';
     const effectiveTwoStep = opts?.currentTwoStepCode ?? sessionAuth?.twoStepCode;
     const prevLivePinAuth = getLiveAuthoritativePinAuth();
+    const bridgeUrl = (opts?.targetAppsScriptUrl ?? targetConfig.appsScriptUrl).trim();
 
     if (
       isMainShop &&
       isOnline &&
-      targetConfig.mode === 'apps_script' &&
-      targetConfig.appsScriptUrl.trim() &&
+      bridgeUrl &&
+      (targetConfig.mode === 'apps_script' || Boolean(opts?.targetAppsScriptUrl)) &&
       (effectivePin || opts?.recoveryCode)
     ) {
       try {
@@ -743,26 +753,47 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
           shopAddress: targetConfig.shopAddress.trim(),
           autoRefreshSeconds: targetConfig.autoRefreshSeconds,
           updatedAt: Date.now(),
+          ...(opts?.includeAppsScriptUrl && targetConfig.appsScriptUrl.trim()
+            ? { appsScriptUrl: targetConfig.appsScriptUrl.trim() }
+            : {}),
           ...(opts?.pinAuth ? { pinAuth: opts.pinAuth } : {}),
           ...(opts?.includeTheme ? { theme: targetConfig.theme ?? null } : {}),
           ...(opts?.includeBrand ? { pwaBrand: lightweightBrand } : {}),
         };
 
-        savedRemoteConfig = await saveRemoteAppConfigViaAppsScript(
-          targetConfig.appsScriptUrl,
+        const detailed = await saveRemoteAppConfigDetailed(
+          bridgeUrl,
           effectivePin,
           payload,
           effectiveTwoStep,
           opts?.recoveryCode,
-          opts?.newPlainPin
+          opts?.newPlainPin,
+          opts?.commitMessage || `Update ${targetConfig.shopName} config`
         );
+        savedRemoteConfig = detailed.appConfig;
         appsScriptSynced = true;
+
+        if (savedRemoteConfig) {
+          onUpdateServerStatus?.({
+            reachable: true,
+            scriptVersion: savedRemoteConfig.scriptVersion || 4,
+            githubAutoSync: Boolean(savedRemoteConfig.githubAutoSync),
+            githubRepo: savedRemoteConfig.githubRepo || '',
+          });
+        }
+
+        if (detailed.githubSync?.ok) {
+          githubSynced = true;
+        } else if (detailed.githubSync && !detailed.githubSync.skipped && detailed.githubSync.message) {
+          notes.push(detailed.githubSync.message);
+        }
       } catch (err) {
         notes.push(err instanceof Error ? err.message : 'Apps Script-এ সিঙ্ক হয়নি');
       }
     }
 
-    if (isMainShop && isOnline && isGitHubSyncConfigured(ghSettings)) {
+    // Fallback: if server-side GitHub Auto-Sync isn't configured yet, push from browser token if present
+    if (!githubSynced && isMainShop && isOnline && isGitHubSyncConfigured(ghSettings)) {
       try {
         if (opts?.pinAuth) {
           setLiveAuthoritativePinAuth(savedRemoteConfig?.pinAuth ?? opts.pinAuth);
@@ -835,13 +866,13 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       setRecoveryFeedback({ ok: false, text: msg });
       onNotify(msg);
     } else {
-      const msg = '⚠️ সব ফোনে রিয়েল-টাইম আপডেট করতে নতুন Apps Script (v4) কোডটি Google Sheet-এ Deploy করুন।';
+      const msg = '⚠️ সব ফোনে রিয়েল-টাইম আপডেট করতে নতুন Apps Script (v5) কোডটি Google Sheet-এ Deploy করুন।';
       setRecoveryFeedback({ ok: false, text: msg });
       onNotify(msg);
     }
   };
 
-  const handleSaveGitHubSettings = (e: React.FormEvent) => {
+  const handleSaveGitHubSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedRepo = ghSettings.repo
       .trim()
@@ -855,18 +886,69 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
     };
     setGhSettings(next);
     saveGitHubSyncSettings(next);
-    if (isGitHubSyncConfigured(next)) {
-      setGhStatusMsg({
-        ok: true,
-        text: 'GitHub কানেকশন এই ফোনে নিরাপদে সেভ হয়েছে (টোকেন কখনো GitHub-এ যায় না)।',
-      });
-      onNotify('GitHub রিয়েল-টাইম সিংক সংরক্ষিত হয়েছে');
-    } else {
+
+    if (!isGitHubSyncConfigured(next)) {
       setGhStatusMsg({
         ok: false,
         text: 'সঠিক রিপোজিটরি (যেমন: username/repo) ও Token লিখুন।',
       });
+      return;
     }
+
+    // Also store privately inside Apps Script v5 PropertiesService so ANY device updates GitHub automatically!
+    if (
+      isMainShop &&
+      isOnline &&
+      config.mode === 'apps_script' &&
+      config.appsScriptUrl.trim() &&
+      sessionAuth?.pin
+    ) {
+      setGhSyncing(true);
+      setGhStatusMsg(null);
+      try {
+        const res = await saveGitHubBridgeViaAppsScript(
+          config.appsScriptUrl,
+          sessionAuth.pin,
+          next.repo,
+          next.branch,
+          next.token,
+          sessionAuth.twoStepCode
+        );
+        if (res.appConfig) {
+          onUpdateServerStatus?.({
+            reachable: true,
+            scriptVersion: res.appConfig.scriptVersion || 5,
+            githubAutoSync: Boolean(res.appConfig.githubAutoSync),
+            githubRepo: res.appConfig.githubRepo || next.repo,
+          });
+        }
+        if (res.githubSync?.ok) {
+          const msg = `সফল! GitHub Auto-Sync সার্ভারের সাথে যুক্ত হয়েছে (${next.repo})। এখন যেকোনো ফোন/পিসি থেকে পিন, রঙ বা নাম বদলালে মূল GitHub ফাইল অটো আপডেট হবে।`;
+          setGhStatusMsg({ ok: true, text: msg });
+          onNotify('সার্ভার-সাইড GitHub Auto-Sync চালু হয়েছে!');
+        } else {
+          const msg = `GitHub তথ্য সেভ হয়েছে, কিন্তু টেস্ট পুশ হয়নি: ${res.githubSync?.message || 'Token permission চেক করুন'}`;
+          setGhStatusMsg({ ok: false, text: msg });
+          onNotify(msg);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Apps Script-এ সেভ হয়নি';
+        setGhStatusMsg({
+          ok: false,
+          text: `এই ব্রাউজারে সেভ হয়েছে, কিন্তু সব ডিভাইসের জন্য অটো-সিঙ্ক চালু করতে নতুন Apps Script (v5) Deploy করুন। (${msg})`,
+        });
+        onNotify('সব ডিভাইসে GitHub সিঙ্ক করতে Apps Script v5 আপডেট করুন');
+      } finally {
+        setGhSyncing(false);
+      }
+      return;
+    }
+
+    setGhStatusMsg({
+      ok: true,
+      text: 'GitHub কানেকশন এই ফোনে নিরাপদে সেভ হয়েছে (টোকেন কখনো GitHub-এ যায় না)।',
+    });
+    onNotify('GitHub রিয়েল-টাইম সিংক সংরক্ষিত হয়েছে');
   };
 
   const handlePushNowToGitHub = async () => {
@@ -947,7 +1029,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       setPinFeedback({ ok: false, text: msg });
       onNotify(msg);
     } else {
-      const msg = '⚠️ সব ফোনে রিয়েল-টাইম আপডেট করতে নতুন Apps Script (v4) কোডটি Google Sheet-এ আপডেট করুন।';
+      const msg = '⚠️ সব ফোনে রিয়েল-টাইম আপডেট করতে নতুন Apps Script (v5) কোডটি Google Sheet-এ আপডেট করুন।';
       setPinFeedback({ ok: false, text: msg });
       onNotify(msg);
     }
@@ -997,7 +1079,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
     } else if (syncRes.notes.length > 0) {
       onNotify(`⚠️ সার্ভারে সিঙ্ক হয়নি: ${syncRes.notes[0]}`);
     } else {
-      onNotify('⚠️ সব ফোনে টু-স্টেপ আপডেট করতে নতুন Apps Script (v4) Deploy করুন বা GitHub কানেক্ট করুন');
+      onNotify('⚠️ সব ফোনে টু-স্টেপ আপডেট করতে নতুন Apps Script (v5) Deploy করুন বা GitHub কানেক্ট করুন');
     }
   };
 
@@ -1030,7 +1112,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
     } else if (syncRes.notes.length > 0) {
       onNotify(`⚠️ সার্ভারে টু-স্টেপ বন্ধ হয়নি: ${syncRes.notes[0]}`);
     } else {
-      onNotify('⚠️ সব ফোনে টু-স্টেপ বন্ধ করতে নতুন Apps Script (v4) Deploy করুন বা GitHub কানেক্ট করুন');
+      onNotify('⚠️ সব ফোনে টু-স্টেপ বন্ধ করতে নতুন Apps Script (v5) Deploy করুন বা GitHub কানেক্ট করুন');
     }
   };
 
@@ -1048,7 +1130,30 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       draft.sheetUrl.trim() !== config.sheetUrl.trim() ||
       draft.sheetTabName.trim() !== config.sheetTabName.trim();
 
-    if (sourceChanged || !isMainShop || !isOnline) {
+    if (sourceChanged) {
+      // First push the NEW Apps Script URL through the current active bridge (v5 -> GitHub docs/store-config.json)
+      if (isMainShop && isOnline && draft.mode === 'apps_script' && draft.appsScriptUrl.trim()) {
+        const pushViaUrl =
+          config.mode === 'apps_script' && config.appsScriptUrl.trim()
+            ? config.appsScriptUrl.trim()
+            : draft.appsScriptUrl.trim();
+        const syncRes = await pushGlobalSecurityAndConfig(draft, {
+          targetAppsScriptUrl: pushViaUrl,
+          includeAppsScriptUrl: true,
+          commitMessage: `Switch Apps Script URL for ${draft.shopName}`,
+        });
+        const serverTs = syncRes.savedRemoteConfig?.updatedAt || Date.now();
+        await onSaveConfig({ ...draft, configUpdatedAt: serverTs }, false);
+        if (syncRes.githubSynced) {
+          onNotify(`নতুন Apps Script লিংক Google Sheet ও GitHub-এ রিয়েল-টাইম আপডেট হয়েছে`);
+        } else if (syncRes.appsScriptSynced) {
+          onNotify(`নতুন Apps Script লিংক Google Sheet-এ আপডেট হয়েছে`);
+        } else if (syncRes.notes.length > 0) {
+          onNotify(syncRes.notes[0]);
+        }
+        return;
+      }
+
       await onSaveConfig({ ...draft, configUpdatedAt: Date.now() }, false);
       if (isMainShop && isOnline && isGitHubSyncConfigured(ghSettings)) {
         const syncRes = await pushGlobalSecurityAndConfig(draft, {
@@ -1060,6 +1165,11 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
           onNotify(syncRes.notes[0]);
         }
       }
+      return;
+    }
+
+    if (!isMainShop || !isOnline) {
+      await onSaveConfig({ ...draft, configUpdatedAt: Date.now() }, false);
       return;
     }
 
@@ -1197,6 +1307,96 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Live Server & GitHub Auto-Sync Diagnostics Card */}
+      {isMainShop && config.mode === 'apps_script' && (
+        <div
+          className={`animate-fade-up rounded-2xl border p-3.5 sm:px-5 space-y-2.5 ${
+            serverStatus && serverStatus.scriptVersion > 0 && serverStatus.scriptVersion < 5
+              ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-800'
+              : serverStatus && serverStatus.scriptVersion >= 5 && serverStatus.githubAutoSync
+                ? 'bg-sky-50/70 dark:bg-sky-950/25 border-sky-200 dark:border-sky-900/70'
+                : 'bg-white dark:bg-[#262626] border-slate-200 dark:border-zinc-800'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Database className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>লাইভ সার্ভার ও GitHub অটো-সিঙ্ক স্ট্যাটাস</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+              <span
+                className={`px-2 py-0.5 rounded-md ${
+                  serverStatus && serverStatus.scriptVersion >= 5
+                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                    : serverStatus && serverStatus.scriptVersion >= 2
+                      ? 'bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200'
+                      : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                }`}
+              >
+                {serverStatus && serverStatus.scriptVersion >= 5
+                  ? `Apps Script: চালু (v${serverStatus.scriptVersion})`
+                  : serverStatus && serverStatus.scriptVersion >= 2
+                    ? `Apps Script: পুরোনো (v${serverStatus.scriptVersion})`
+                    : 'Apps Script: পুরোনো (v1)'}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-md ${
+                  serverStatus?.githubAutoSync || isGitHubSyncConfigured(ghSettings)
+                    ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                    : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                }`}
+              >
+                {serverStatus?.githubAutoSync
+                  ? `GitHub Auto-Sync: চালু (${serverStatus.githubRepo || 'Connected'})`
+                  : isGitHubSyncConfigured(ghSettings)
+                    ? 'GitHub: শুধু এই ব্রাউজারে যুক্ত'
+                    : 'GitHub Auto-Sync: যুক্ত নয়'}
+              </span>
+            </div>
+          </div>
+
+          {(!serverStatus || serverStatus.scriptVersion < 5) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+              <span>
+                <strong>⚠️ আপনার Google Sheet-এ এখনো পুরোনো স্ক্রিপ্ট চলছে।</strong> যেকোনো ফোন/পিসি থেকে পিন, রঙ, নাম ও Apps Script লিংক রিয়েল-টাইমে মূল GitHub ফাইল ও সব ডিভাইসে আপডেট করতে নতুন <strong>Apps Script v5</strong> পেস্ট করে <strong>setupSheet → Manage deployments → Edit → New version → Deploy</strong> করুন।
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyScript()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-[11px] font-bold shrink-0 hover:opacity-90"
+              >
+                {copiedScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedScript ? 'v5 কপি হয়েছে' : 'Apps Script v5 কপি করুন'}
+              </button>
+            </div>
+          )}
+
+          {serverStatus && serverStatus.scriptVersion >= 5 && !serverStatus.githubAutoSync && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-700 dark:text-zinc-300 leading-relaxed">
+              <span>
+                Apps Script v5 চালু আছে! এখন <strong>একবার</strong> আপনার GitHub Repo ও Token যুক্ত করলে যেকোনো ডিভাইস থেকে পিন, রঙ বা নাম বদলালেই GitHub-এর মূল ফাইল অটো আপডেট হবে।
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenAppInfo(true);
+                  setTimeout(() => {
+                    const el = document.getElementById('github-sync-section');
+                    if (el) {
+                      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }
+                  }, 150);
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold shrink-0"
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                GitHub যুক্ত করুন
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Active Secondary Shop Notice */}
       {!isMainShop && (
@@ -2506,31 +2706,38 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                 )}
               </div>
 
-              {/* Real-Time GitHub Sync (Push Shop Name, Apps Script URL, PIN & 2FA directly to GitHub) */}
+              {/* Real-Time GitHub Sync (Push Shop Name, Apps Script URL, PIN & 2FA directly to GitHub from ANY device via Apps Script v5) */}
               {isMainShop && (
-                <div className="lg:col-span-2 pt-3 border-t border-slate-200/80 dark:border-zinc-700/80 space-y-2.5">
+                <div
+                  id="github-sync-section"
+                  className="lg:col-span-2 pt-3 border-t border-slate-200/80 dark:border-zinc-700/80 space-y-2.5"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Code2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                       <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
-                        GitHub রিয়েল-টাইম সিংক (পুরো অ্যাপ ও পিন গ্লোবাল আপডেট)
+                        GitHub রিয়েল-টাইম অটো-সিঙ্ক (পুরো ওয়েবসাইট ও পিন গ্লোবাল আপডেট)
                       </span>
                     </div>
                     <span
                       className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                        isGitHubSyncConfigured(ghSettings)
+                        serverStatus?.githubAutoSync || isGitHubSyncConfigured(ghSettings)
                           ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
                           : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
                       }`}
                     >
-                      {isGitHubSyncConfigured(ghSettings) ? 'যুক্ত আছে' : 'যুক্ত নয়'}
+                      {serverStatus?.githubAutoSync
+                        ? `সার্ভার অটো-সিঙ্ক চালু (${serverStatus.githubRepo || 'Connected'})`
+                        : isGitHubSyncConfigured(ghSettings)
+                          ? 'যুক্ত আছে (লোকাল)'
+                          : 'যুক্ত নয়'}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
-                    একবার আপনার GitHub Repo ও Fine-grained Token (Contents: Read &amp; Write) বসালে দোকানের নাম, Apps Script লিংক, নতুন পিন বা ২-স্টেপ কোড বদলানোর সাথে সাথেই সরাসরি GitHub-এর <code className="px-1 rounded bg-slate-200/70 dark:bg-zinc-800">docs/store-config.json</code> আপডেট হয়ে সবার মোবাইলে চলে যাবে। Token শুধু আপনার এই ব্রাউজারেই থাকবে।
+                    একবার আপনার GitHub Repo ও Fine-grained Token (Contents: Read &amp; Write) বসিয়ে সেভ করলে এটি গোপনে আপনার Google Apps Script (v5)-এ সংরক্ষিত থাকবে (GitHub-এ বা শিটে কখনো দেখাবে না)। এরপর <strong>যেকোনো ফোন বা পিসি</strong> থেকে পিন, রঙ, দোকানের নাম বা Apps Script লিংক বদলালে সরাসরি GitHub-এর <code className="px-1 rounded bg-slate-200/70 dark:bg-zinc-800">docs/store-config.json</code> অটো আপডেট হয়ে সবার মোবাইলে চলে যাবে!
                   </p>
 
-                  <form onSubmit={handleSaveGitHubSettings} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <form onSubmit={(e) => void handleSaveGitHubSettings(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input
                       type="text"
                       value={ghSettings.repo}
@@ -2556,29 +2763,56 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                     <div className="sm:col-span-3 flex flex-wrap items-center gap-2">
                       <button
                         type="submit"
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-xs font-bold hover:opacity-90"
+                        disabled={ghSyncing}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-xs font-bold hover:opacity-90 disabled:opacity-55"
                       >
                         <Save className="w-3.5 h-3.5" />
-                        GitHub তথ্য সেভ করুন
+                        {ghSyncing ? 'সংযুক্ত হচ্ছে...' : 'GitHub Auto-Sync চালু ও সেভ করুন'}
                       </button>
-                      {isGitHubSyncConfigured(ghSettings) && (
+                      {(isGitHubSyncConfigured(ghSettings) || serverStatus?.githubAutoSync) && (
                         <>
-                          <button
-                            type="button"
-                            disabled={ghSyncing || !isOnline}
-                            onClick={() => void handlePushNowToGitHub()}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-55"
-                          >
-                            <RefreshCw className={`w-3.5 h-3.5 ${ghSyncing ? 'animate-spin' : ''}`} />
-                            {ghSyncing ? 'আপডেট হচ্ছে...' : 'এখনই GitHub-এ রিয়েল-টাইম সেভ করুন'}
-                          </button>
+                          {isGitHubSyncConfigured(ghSettings) && (
+                            <button
+                              type="button"
+                              disabled={ghSyncing || !isOnline}
+                              onClick={() => void handlePushNowToGitHub()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-55"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${ghSyncing ? 'animate-spin' : ''}`} />
+                              {ghSyncing ? 'আপডেট হচ্ছে...' : 'এখনই GitHub-এ রিয়েল-টাইম সেভ করুন'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
-                              clearGitHubSyncSettings();
-                              setGhSettings({ repo: '', branch: 'main', token: '' });
-                              setGhStatusMsg(null);
-                              onNotify('GitHub টোকেন মুছে ফেলা হয়েছে');
+                              void (async () => {
+                                clearGitHubSyncSettings();
+                                setGhSettings({ repo: '', branch: 'main', token: '' });
+                                if (
+                                  serverStatus?.githubAutoSync &&
+                                  config.mode === 'apps_script' &&
+                                  config.appsScriptUrl.trim() &&
+                                  sessionAuth?.pin
+                                ) {
+                                  try {
+                                    const updatedRemote = await clearGitHubBridgeViaAppsScript(
+                                      config.appsScriptUrl,
+                                      sessionAuth.pin,
+                                      sessionAuth.twoStepCode
+                                    );
+                                    onUpdateServerStatus?.({
+                                      reachable: true,
+                                      scriptVersion: updatedRemote?.scriptVersion || 5,
+                                      githubAutoSync: false,
+                                      githubRepo: '',
+                                    });
+                                  } catch {
+                                    // ignore
+                                  }
+                                }
+                                setGhStatusMsg(null);
+                                onNotify('GitHub টোকেন ও Auto-Sync বন্ধ করা হয়েছে');
+                              })();
                             }}
                             className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-600 text-xs font-bold text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
                           >
@@ -2672,7 +2906,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
             const errText =
               syncRes.notes.length > 0
                 ? `রঙ এই ফোনে লেগেছে, কিন্তু সার্ভারে সেভ হয়নি: ${syncRes.notes[0]}`
-                : 'রঙ এই ফোনে লেগেছে — সব ফোনে বদলাতে Apps Script (v4) কোডটি Google Sheet-এ Deploy করুন।';
+                : 'রঙ এই ফোনে লেগেছে — সব ফোনে বদলাতে Apps Script (v5) কোডটি Google Sheet-এ Deploy করুন।';
             onNotify(errText);
             return { ok: false, text: errText };
           }
@@ -2720,7 +2954,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
             } else if (syncRes.notes.length > 0) {
               onNotify(`⚠️ সার্ভারে সেভ হয়নি: ${syncRes.notes[0]}`);
             } else {
-              onNotify('অ্যাপের নাম এই ডিভাইসে সেভ হয়েছে (সব ফোনে নিতে Apps Script v4 Deploy করুন)');
+              onNotify('অ্যাপের নাম এই ডিভাইসে সেভ হয়েছে (সব ফোনে নিতে Apps Script v5 Deploy করুন)');
             }
             return;
           }
@@ -2890,10 +3124,11 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
               />
             </div>
             <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900 text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed space-y-1">
-              <div className="font-bold">নতুন / পুরোনো Google Sheet ১-ক্লিকে অটো রেডি ও আপগ্রেড করুন (Apps Script v4):</div>
-              <div>১. নিচ থেকে <strong>Apps Script v4 কোড কপি করুন</strong> এবং শিটের <strong>Extensions → Apps Script</strong>-এ পেস্ট করে Save করুন।</div>
-              <div>২. ফাংশন লিস্ট থেকে <strong>setupSheet</strong> সিলেক্ট করে <strong>Run</strong> চাপুন — এতে <strong>Products</strong> হেডার ও <strong>AppSettings</strong> (নাম, ঠিকানা, রঙ/theme, অ্যাপের নাম ও অ্যাডমিন পিন — রিকভারি পিন ছাড়া) অটো তৈরি ও আপগ্রেড হবে।</div>
+              <div className="font-bold">নতুন / পুরোনো Google Sheet ১-ক্লিকে অটো রেডি ও আপগ্রেড করুন (Apps Script v5):</div>
+              <div>১. নিচ থেকে <strong>Apps Script v5 কোড কপি করুন</strong> এবং শিটের <strong>Extensions → Apps Script</strong>-এ পেস্ট করে Save করুন।</div>
+              <div>২. ফাংশন লিস্ট থেকে <strong>setupSheet</strong> সিলেক্ট করে <strong>Run</strong> চাপুন — এতে <strong>Products</strong> হেডার ও <strong>AppSettings</strong> (নাম, ঠিকানা, রঙ/theme, অ্যাপের নাম, Apps Script লিংক ও অ্যাডমিন পিন — রিকভারি পিন ছাড়া) অটো তৈরি ও আপগ্রেড হবে।</div>
               <div>৩. <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong> (বা নতুন শিটে New deployment → Web app → Anyone) করুন।</div>
+              <div>৪. এরপর সেটিংসে একবার GitHub Repo ও Token যুক্ত করলে যেকোনো ডিভাইস থেকে পিন, রঙ বা নাম বদলালে মূল GitHub ফাইলও অটো আপডেট হবে।</div>
             </div>
             <div className="flex flex-wrap gap-2">
               <button
@@ -2902,7 +3137,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-xs font-semibold"
               >
                 {copiedScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedScript ? 'Apps Script v4 কোড কপি হয়েছে' : 'Apps Script v4 কোড কপি করুন'}
+                {copiedScript ? 'Apps Script v5 কোড কপি হয়েছে' : 'Apps Script v5 কোড কপি করুন'}
               </button>
               <button
                 type="button"

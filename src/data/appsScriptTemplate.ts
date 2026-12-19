@@ -1,17 +1,20 @@
 export const APPS_SCRIPT_BACKEND_CODE = `/*******************************************************
- * SUJAN GARMENTS PRICE LIST - GOOGLE APPS SCRIPT (v4)
+ * SUJAN GARMENTS PRICE LIST - GOOGLE APPS SCRIPT (v5)
  *
  * নতুন যেকোনো Google Sheet-এ ব্যবহারের নিয়ম (মাত্র ৩ ধাপ):
  *  ১. Extensions → Apps Script খুলে এই পুরো কোডটি পেস্ট করে Save করুন।
  *  ২. উপরের ফাংশন লিস্ট থেকে "setupSheet" সিলেক্ট করে Run চাপুন।
  *     (এতে "Products" হেডার ও "AppSettings" ট্যাব অটো তৈরি ও আপগ্রেড হবে!)
- *  ৩. Deploy → New deployment → Web app → Execute as: Me →
- *     Who has access: Anyone → Deploy → প্রাপ্ত URL অ্যাপে বসান।
+ *  ৩. Deploy → Manage deployments → Edit → New version → Deploy
+ *     (নতুন শিটে: Deploy → New deployment → Web app → Execute as: Me →
+ *     Who has access: Anyone → Deploy → প্রাপ্ত URL অ্যাপে বসান।)
  *
- * রিয়েল-টাইম ফিচার (v4):
- *  - অ্যাপ থেকে বা সরাসরি Google Sheet-এর "AppSettings" ট্যাব থেকে
- *    দোকানের নাম, ঠিকানা, মোবাইল, রঙ (theme), অ্যাপের নাম ও অ্যাডমিন পিন
- *    বদলালেই সব ফোনে সাথে সাথে রিয়েল-টাইম পরিবর্তন হয়ে যাবে!
+ * রিয়েল-টাইম ফিচার (v5):
+ *  - যেকোনো ডিভাইস থেকে সেটিংসে পিন, রঙ (theme), দোকানের নাম, ঠিকানা, মোবাইল,
+ *    অ্যাপের নাম বা Apps Script লিংক বদলালে সরাসরি Google Sheet + GitHub-এর মূল
+ *    ফাইল (docs/store-config.json) অটো আপডেট হয়ে সবার ফোনে সাথে সাথে পরিবর্তন হবে!
+ *  - GitHub Token কখনোই শিটে, ব্রাউজারে বা GitHub-এ থাকে না — শুধু Apps Script-এর
+ *    প্রাইভেট PropertiesService-এ নিরাপদ থাকে।
  *  - সার্ভারে কখনো প্লেইনটেক্সট পিন ফেরত পাঠানো হয় না (শুধু salted SHA-256 hash)।
  *  - রিকভারি পিন কখনো Google Sheet-এ থাকে না (শুধু হ্যাশ কোডের ভেতর নিরাপদ)।
  *
@@ -21,12 +24,16 @@ export const APPS_SCRIPT_BACKEND_CODE = `/**************************************
  *  (নোট: id ও updated_at ফাঁকা রাখলেই অ্যাপ/স্ক্রিপ্ট নিজেই অটো বসিয়ে দেবে!)
  *******************************************************/
 
+var SCRIPT_VERSION = 5;
 var DEFAULT_PIN_SALT = "sg_pin_v1:";
 var DEFAULT_PIN_HASH = "314c6d9a2a23155e0fdaf7ad7d26c7a01e80d6bc02baa2c6ce3dc1ee7e6b7beb";
 var RECOVERY_SALT = "sg_rec_v1:";
 var RECOVERY_HASH = "390c7772c63efb068de462cd811af5938a9e18db9977f15e10ce3e62d1f88ae4";
 var CONFIG_PROP_KEY = "APP_CONFIG_JSON";
 var FINGERPRINT_PROP_KEY = "APP_SETTINGS_FP";
+var GH_REPO_PROP = "GITHUB_REPO";
+var GH_BRANCH_PROP = "GITHUB_BRANCH";
+var GH_TOKEN_PROP = "GITHUB_TOKEN";
 var PRODUCTS_SHEET_NAME = "Products";
 var SETTINGS_SHEET_NAME = "AppSettings";
 
@@ -58,8 +65,9 @@ var DEFAULT_SETTINGS_ROWS = [
   ["pwaAppName", "", "ইনস্টল করা অ্যাপের পূর্ণ নাম"],
   ["pwaShortName", "", "ফোনের হোমস্ক্রিন শর্ট নাম (সর্বোচ্চ ১৪ অক্ষর)"],
   ["pwaIconBg", "", "অ্যাপ আইকনের ব্যাকগ্রাউন্ড রঙ (যেমন: #e11d48)"],
+  ["appsScriptUrl", "", "বর্তমান Apps Script Web App URL (নতুন শিটে বদলালে সব ফোনে চলে যাবে)"],
   ["updatedAt", "", "স্বয়ংক্রিয় আপডেট সময় (হাতে পরিবর্তন করার দরকার নেই)"],
-  ["securityNote", "RECOVERY_HIDDEN", "রিকভারি পিন নিরাপত্তার জন্য শিটে রাখা হয় না"]
+  ["securityNote", "RECOVERY_HIDDEN", "রিকভারি পিন ও GitHub Token নিরাপত্তার জন্য শিটে রাখা হয় না"]
 ];
 
 function onOpen() {
@@ -250,6 +258,128 @@ function readStoredPropsConfig_() {
   }
 }
 
+function getGitHubBridgeInfo_() {
+  var props = PropertiesService.getScriptProperties();
+  var repo = String(props.getProperty(GH_REPO_PROP) || "").trim();
+  var branch = String(props.getProperty(GH_BRANCH_PROP) || "main").trim() || "main";
+  var token = String(props.getProperty(GH_TOKEN_PROP) || "").trim();
+  return {
+    configured: Boolean(repo && repo.indexOf("/") > 0 && token.length >= 10),
+    repo: repo,
+    branch: branch,
+    token: token
+  };
+}
+
+function cleanRepo_(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/^https?:\\/\\/github\\.com\\//i, "")
+    .replace(/\\.git$/i, "")
+    .replace(/\\/+$/, "");
+}
+
+function isAllowedScriptUrl_(raw) {
+  var u = String(raw || "").trim();
+  return /^https:\\/\\/script\\.google(usercontent)?\\.com\\//i.test(u);
+}
+
+function putGitHubFileFromServer_(bridge, filePath, contentText, commitMessage, skipIfMissing) {
+  var apiUrl = "https://api.github.com/repos/" + bridge.repo + "/contents/" + filePath;
+  var headers = {
+    "Authorization": "Bearer " + bridge.token,
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+
+  var sha = "";
+  var getRes = UrlFetchApp.fetch(apiUrl + "?ref=" + encodeURIComponent(bridge.branch) + "&t=" + Date.now(), {
+    method: "get",
+    headers: headers,
+    muteHttpExceptions: true
+  });
+  var getCode = getRes.getResponseCode();
+  if (getCode === 200) {
+    try {
+      var info = JSON.parse(getRes.getContentText() || "{}");
+      if (info && info.sha) sha = String(info.sha);
+    } catch (err) {}
+  } else if (getCode === 404) {
+    if (skipIfMissing) return { updated: false, missing: true };
+  } else if (getCode === 401 || getCode === 403) {
+    return { updated: false, error: "GitHub Token সঠিক নয় বা Contents (Read & Write) অনুমতি নেই।" };
+  } else {
+    return { updated: false, error: "GitHub ফাইল যাচাই করা যায়নি (HTTP " + getCode + ")।" };
+  }
+
+  var b64 = Utilities.base64Encode(contentText, Utilities.Charset.UTF_8);
+  var bodyObj = {
+    message: commitMessage,
+    content: b64,
+    branch: bridge.branch
+  };
+  if (sha) bodyObj.sha = sha;
+
+  var putRes = UrlFetchApp.fetch(apiUrl, {
+    method: "put",
+    contentType: "application/json",
+    headers: headers,
+    payload: JSON.stringify(bodyObj),
+    muteHttpExceptions: true
+  });
+  var putCode = putRes.getResponseCode();
+  if (putCode < 200 || putCode >= 300) {
+    return { updated: false, error: "GitHub-এ আপডেট করা যায়নি (HTTP " + putCode + ")।" };
+  }
+  return { updated: true };
+}
+
+function pushConfigToGitHubFromServer_(appCfg, commitMessage) {
+  var bridge = getGitHubBridgeInfo_();
+  if (!bridge.configured) {
+    return { ok: false, skipped: true, message: "GitHub Auto-Sync চালু নেই।" };
+  }
+  var fallbackScriptUrl = "";
+  try {
+    fallbackScriptUrl = String(appCfg.appsScriptUrl || "").trim();
+  } catch (err) {}
+  var payload = {
+    mode: "apps_script",
+    sheetUrl: "",
+    sheetTabName: "",
+    appsScriptUrl: isAllowedScriptUrl_(fallbackScriptUrl) ? fallbackScriptUrl : "",
+    autoRefreshSeconds: typeof appCfg.autoRefreshSeconds === "number" ? appCfg.autoRefreshSeconds : 15,
+    shopName: appCfg.shopName || "",
+    shopOwner: appCfg.shopOwner || "",
+    shopAddress: appCfg.shopAddress || "",
+    configUpdatedAt: Number(appCfg.updatedAt) || Date.now()
+  };
+  if (appCfg.theme && typeof appCfg.theme === "object") {
+    payload.theme = appCfg.theme;
+  }
+  if (appCfg.pwaBrand && typeof appCfg.pwaBrand === "object") {
+    payload.pwaBrand = appCfg.pwaBrand;
+  }
+  if (appCfg.pinAuth && typeof appCfg.pinAuth === "object") {
+    payload.pinAuth = appCfg.pinAuth;
+  }
+
+  var text = JSON.stringify(payload, null, 2) + "\\n";
+  var msg = commitMessage || "Sync live store-config.json from Apps Script v5";
+  var files = [];
+
+  var docsRes = putGitHubFileFromServer_(bridge, "docs/store-config.json", text, msg, false);
+  if (!docsRes.updated) {
+    return { ok: false, message: docsRes.error || "docs/store-config.json আপডেট হয়নি।" };
+  }
+  files.push("docs/store-config.json");
+
+  var pubRes = putGitHubFileFromServer_(bridge, "public/store-config.json", text, msg, true);
+  if (pubRes.updated) files.push("public/store-config.json");
+
+  return { ok: true, files: files };
+}
+
 function buildThemeFromMap_(sheetMap, storedTheme) {
   var out = {};
   var mapKeys = [
@@ -334,13 +464,22 @@ function readAppConfig_(ss) {
   var themeObj = buildThemeFromMap_(sheetMap, stored.theme || null);
   var brandObj = buildBrandFromMap_(sheetMap, stored.pwaBrand || null);
 
+  var bridgeInfo = getGitHubBridgeInfo_();
+  var cfgScriptUrl = isAllowedScriptUrl_(sheetMap.appsScriptUrl)
+    ? String(sheetMap.appsScriptUrl).trim()
+    : (isAllowedScriptUrl_(stored.appsScriptUrl) ? String(stored.appsScriptUrl).trim() : "");
+
   var result = {
     shopName: sheetMap.shopName || stored.shopName || "",
     shopOwner: sheetMap.shopOwner !== undefined && sheetMap.shopOwner !== "" ? sheetMap.shopOwner : (stored.shopOwner || ""),
     shopAddress: sheetMap.shopAddress !== undefined && sheetMap.shopAddress !== "" ? sheetMap.shopAddress : (stored.shopAddress || ""),
     autoRefreshSeconds: Number(sheetMap.autoRefreshSeconds) || stored.autoRefreshSeconds || 15,
-    updatedAt: cfgUpdatedAt || 0
+    updatedAt: cfgUpdatedAt || 0,
+    scriptVersion: SCRIPT_VERSION,
+    githubAutoSync: bridgeInfo.configured,
+    githubRepo: bridgeInfo.configured ? bridgeInfo.repo : ""
   };
+  if (cfgScriptUrl) result.appsScriptUrl = cfgScriptUrl;
 
   if (
     (basePinAuth.masterPinSalt && basePinAuth.masterPinHash) ||
@@ -363,12 +502,13 @@ function readAppConfig_(ss) {
   if (themeObj || hasThemeKeys) result.theme = themeObj || null;
   if (brandObj || hasBrandKeys) result.pwaBrand = brandObj || null;
 
-  // Auto-detect ANY manual edit in AppSettings sheet and bump updatedAt
+  // Auto-detect ANY manual edit in AppSettings sheet, bump updatedAt, and auto-push to GitHub
   var fpInput = JSON.stringify({
     n: result.shopName,
     o: result.shopOwner,
     a: result.shopAddress,
     r: result.autoRefreshSeconds,
+    u: result.appsScriptUrl || "",
     t: themeObj || null,
     b: brandObj || null,
     p: basePinAuth.masterPinHash || "",
@@ -386,6 +526,7 @@ function readAppConfig_(ss) {
       stored.shopOwner = result.shopOwner;
       stored.shopAddress = result.shopAddress;
       stored.autoRefreshSeconds = result.autoRefreshSeconds;
+      stored.appsScriptUrl = result.appsScriptUrl || "";
       stored.theme = themeObj;
       stored.pwaBrand = brandObj;
       stored.pinAuth = basePinAuth;
@@ -393,6 +534,9 @@ function readAppConfig_(ss) {
       props.setProperty(CONFIG_PROP_KEY, JSON.stringify(stored));
       props.setProperty(FINGERPRINT_PROP_KEY, fp);
       writeSettingsKey_(spreadsheet, "updatedAt", String(bump));
+      if (bridgeInfo.configured) {
+        pushConfigToGitHubFromServer_(result, "Sync AppSettings edit to store-config.json");
+      }
     } catch (err) {}
   } else if (!prevFp) {
     try {
@@ -528,6 +672,53 @@ function doPost(e) {
       });
     }
 
+    if (action === "saveGitHubBridge") {
+      var curCfg = readAppConfig_(ss);
+      var bridgeAuth = verifyOwnerAuth_(curCfg, payload.currentPin, payload.currentTwoStepCode, payload.recoveryCode);
+      if (!bridgeAuth.ok) {
+        return jsonOut_({ status: "error", message: bridgeAuth.message });
+      }
+      var cleanRepo = cleanRepo_(payload.repo);
+      var cleanBranch = String(payload.branch || "main").trim() || "main";
+      var cleanToken = String(payload.token || "").trim();
+      if (!/^[^/\\s]+\\/[^/\\s]+$/.test(cleanRepo)) {
+        return jsonOut_({ status: "error", message: "সঠিক GitHub Repo লিখুন (যেমন: username/my-repo)।" });
+      }
+      if (cleanToken.length < 10) {
+        return jsonOut_({ status: "error", message: "সঠিক GitHub Personal Access Token দিন।" });
+      }
+      var ghProps = PropertiesService.getScriptProperties();
+      ghProps.setProperty(GH_REPO_PROP, cleanRepo);
+      ghProps.setProperty(GH_BRANCH_PROP, cleanBranch);
+      ghProps.setProperty(GH_TOKEN_PROP, cleanToken);
+
+      var testSync = pushConfigToGitHubFromServer_(curCfg, "Connect Apps Script v5 GitHub Auto-Sync");
+      if (!testSync.ok) {
+        return jsonOut_({
+          status: "error",
+          message: testSync.message || "GitHub Token যাচাই ব্যর্থ হয়েছে।"
+        });
+      }
+      return jsonOut_({
+        status: "success",
+        githubSync: testSync,
+        appConfig: readAppConfig_(ss)
+      });
+    }
+
+    if (action === "clearGitHubBridge") {
+      var curCfg2 = readAppConfig_(ss);
+      var clearAuth = verifyOwnerAuth_(curCfg2, payload.currentPin, payload.currentTwoStepCode, payload.recoveryCode);
+      if (!clearAuth.ok) {
+        return jsonOut_({ status: "error", message: clearAuth.message });
+      }
+      var propsToClear = PropertiesService.getScriptProperties();
+      propsToClear.deleteProperty(GH_REPO_PROP);
+      propsToClear.deleteProperty(GH_BRANCH_PROP);
+      propsToClear.deleteProperty(GH_TOKEN_PROP);
+      return jsonOut_({ status: "success", appConfig: readAppConfig_(ss) });
+    }
+
     if (action === "saveAppConfig") {
       var existing = readAppConfig_(ss);
       var auth = verifyOwnerAuth_(existing, payload.currentPin, payload.currentTwoStepCode, payload.recoveryCode);
@@ -548,7 +739,11 @@ function doPost(e) {
       var nextBrand = incoming.pwaBrand !== undefined
         ? (incoming.pwaBrand && typeof incoming.pwaBrand === "object" ? incoming.pwaBrand : null)
         : (existing.pwaBrand || null);
+      var nextScriptUrl = incoming.appsScriptUrl !== undefined && isAllowedScriptUrl_(incoming.appsScriptUrl)
+        ? String(incoming.appsScriptUrl).trim()
+        : (existing.appsScriptUrl || "");
 
+      var bridgeNow = getGitHubBridgeInfo_();
       var nextCfg = {
         shopName: incoming.shopName !== undefined ? String(incoming.shopName).trim() : (existing.shopName || ""),
         shopOwner: incoming.shopOwner !== undefined ? String(incoming.shopOwner).trim() : (existing.shopOwner || ""),
@@ -557,14 +752,21 @@ function doPost(e) {
         updatedAt: nowTs,
         pinAuth: nextPinAuth,
         theme: nextTheme,
-        pwaBrand: nextBrand
+        pwaBrand: nextBrand,
+        scriptVersion: SCRIPT_VERSION,
+        githubAutoSync: bridgeNow.configured,
+        githubRepo: bridgeNow.configured ? bridgeNow.repo : ""
       };
+      if (nextScriptUrl) nextCfg.appsScriptUrl = nextScriptUrl;
 
       // Save all details directly in Google Sheet AppSettings tab
       if (nextCfg.shopName) writeSettingsKey_(ss, "shopName", nextCfg.shopName);
       writeSettingsKey_(ss, "shopOwner", nextCfg.shopOwner);
       writeSettingsKey_(ss, "shopAddress", nextCfg.shopAddress);
       writeSettingsKey_(ss, "autoRefreshSeconds", String(nextCfg.autoRefreshSeconds));
+      if (incoming.appsScriptUrl !== undefined && nextScriptUrl) {
+        writeSettingsKey_(ss, "appsScriptUrl", nextScriptUrl);
+      }
       writeSettingsKey_(ss, "updatedAt", String(nowTs));
 
       if (incoming.theme !== undefined) {
@@ -608,6 +810,7 @@ function doPost(e) {
         o: nextCfg.shopOwner,
         a: nextCfg.shopAddress,
         r: nextCfg.autoRefreshSeconds,
+        u: nextCfg.appsScriptUrl || "",
         t: nextCfg.theme || null,
         b: nextCfg.pwaBrand || null,
         p: nextCfg.pinAuth ? (nextCfg.pinAuth.masterPinHash || "") : "",
@@ -617,7 +820,15 @@ function doPost(e) {
       props.setProperty(FINGERPRINT_PROP_KEY, fpAfter);
 
       SpreadsheetApp.flush();
-      return jsonOut_({ status: "success", appConfig: nextCfg });
+      var ghPushResult = bridgeNow.configured
+        ? pushConfigToGitHubFromServer_(nextCfg, String(payload.commitMessage || "Update live store-config.json"))
+        : { ok: false, skipped: true };
+
+      return jsonOut_({
+        status: "success",
+        appConfig: nextCfg,
+        githubSync: ghPushResult
+      });
     }
 
     var sheet = ensureProductsSheet_(ss);
