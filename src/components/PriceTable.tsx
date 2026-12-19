@@ -354,7 +354,7 @@ export const PriceTable: React.FC<PriceTableProps> = ({
               className="animate-fade-up bg-white dark:bg-[#222222] rounded-xl border border-slate-300 dark:border-zinc-700 shadow-md shadow-slate-200/70 dark:shadow-black/30 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 overflow-hidden"
             >
               {/* Structured Table Head: Company (item_name) + Category (main) + Menu */}
-              <div className="px-4 py-2 sm:py-2.5 bg-gradient-to-r from-rose-600 to-rose-500 dark:from-rose-700 dark:to-rose-600 text-white border-b border-rose-700/40 dark:border-rose-800 space-y-0.5 sm:space-y-1">
+              <div className="sg-card-header px-4 py-2 sm:py-2.5 bg-gradient-to-r from-rose-600 to-rose-500 dark:from-rose-700 dark:to-rose-600 text-white border-b border-rose-700/40 dark:border-rose-800 space-y-0.5 sm:space-y-1">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex flex-wrap items-baseline gap-x-1.5 sm:gap-x-2 gap-y-0.5">
                     <h2 className="text-[14px] sm:text-base font-extrabold text-white leading-snug break-words tracking-tight">

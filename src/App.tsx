@@ -540,7 +540,7 @@ export default function App() {
         ...current,
         ...publishedPatch,
         shopId: 'main',
-        configUpdatedAt: pubTs || Date.now(),
+        configUpdatedAt: pubTs || 0,
         theme: publishedPatch.theme,
         pwaBrand: publishedPatch.pwaBrand
           ? { ...current.pwaBrand, ...publishedPatch.pwaBrand }
@@ -1248,7 +1248,7 @@ export default function App() {
     }
   };
 
-  const handleSaveConfig = async (nextConfig: SheetConfig) => {
+  const handleSaveConfig = async (nextConfig: SheetConfig, skipSync = false) => {
     const prevConfig = configRef.current;
     const safeShopId = sanitizeShopId(nextConfig.shopId ?? prevConfig.shopId);
     const sourceChanged = isDataSourceChanged(prevConfig, nextConfig);
@@ -1257,7 +1257,7 @@ export default function App() {
       shopId: safeShopId,
       pinSalt: nextConfig.pinSalt ?? prevConfig.pinSalt,
       pinHash: nextConfig.pinHash ?? prevConfig.pinHash,
-      configUpdatedAt: Date.now(),
+      configUpdatedAt: nextConfig.configUpdatedAt || Date.now(),
     };
     configRef.current = normalized;
     setConfig(normalized);
@@ -1321,6 +1321,10 @@ export default function App() {
         );
         return;
       }
+    }
+
+    if (skipSync && !sourceChanged) {
+      return;
     }
 
     await syncLiveSheet(
@@ -1596,6 +1600,7 @@ export default function App() {
             lastError={lastError}
             isSyncing={isSyncing}
             isOnline={isOnline}
+            darkMode={darkMode}
             lastSyncedText={lastSyncedText}
             rows={rows}
             sheetSchema={sheetSchema}

@@ -47,7 +47,7 @@ export const SetupGuideModal: React.FC<SetupGuideModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="px-4 sm:px-5 py-3.5 bg-gradient-to-r from-rose-600 to-rose-500 text-white flex items-center justify-between gap-3 shrink-0">
+        <div className="sg-card-header px-4 sm:px-5 py-3.5 bg-gradient-to-r from-rose-600 to-rose-500 text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
               <BookOpen className="w-5 h-5" />

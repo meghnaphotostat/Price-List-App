@@ -43,7 +43,7 @@ import {
   ThemeConfig,
 } from '../types/pricelist';
 import { SettingsSessionAuth } from './PinLockModal';
-import { PwaBrandPanel, ThemeCustomizerPanel } from './ThemeAndBrandPanels';
+import { PwaBrandPanel, ThemeCustomizerPanel, ThemeSaveResult } from './ThemeAndBrandPanels';
 import {
   normalizeImageUrl,
   saveRemoteAppConfigViaAppsScript,
@@ -85,6 +85,7 @@ interface SheetSetupViewProps {
   lastError: string | null;
   isSyncing: boolean;
   isOnline: boolean;
+  darkMode?: boolean;
   lastSyncedText: string;
   rows: PriceRow[];
   sheetSchema: SheetSchemaInfo;
@@ -98,7 +99,7 @@ interface SheetSetupViewProps {
   onSwitchShop: (shopId: string) => Promise<void>;
   onSaveShopProfile: (profile: ShopProfile) => void;
   onDeleteShopProfile: (shopId: string) => void;
-  onSaveConfig: (next: SheetConfig) => Promise<void>;
+  onSaveConfig: (next: SheetConfig, skipSync?: boolean) => Promise<void>;
   onVerifySheet: () => Promise<boolean>;
   onDeleteConnection: () => void;
   onResetToDemo: () => void;
@@ -127,6 +128,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   lastError,
   isSyncing,
   isOnline,
+  darkMode = false,
   lastSyncedText,
   rows,
   sheetSchema,
@@ -1040,20 +1042,43 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
 
   const handleSaveConfigSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveConfig(draft);
-    if (isMainShop && isOnline) {
-      const syncRes = await pushGlobalSecurityAndConfig(draft, {
-        commitMessage: `Update ${draft.shopName} store-config.json`,
-      });
-      if (syncRes.appsScriptSynced && syncRes.githubSynced) {
-        onNotify(`${draft.shopName} — Google Sheet ও GitHub-এ রিয়েল-টাইম আপডেট হয়েছে`);
-      } else if (syncRes.appsScriptSynced) {
-        onNotify(`${draft.shopName} — Google Sheet-এ রিয়েল-টাইম আপডেট হয়েছে (সব ফোনে বদলে যাবে)`);
-      } else if (syncRes.githubSynced) {
-        onNotify(`${draft.shopName} — GitHub-এ রিয়েল-টাইম আপডেট হয়েছে`);
-      } else if (syncRes.notes.length > 0) {
-        onNotify(syncRes.notes[0]);
+    const sourceChanged =
+      draft.mode !== config.mode ||
+      draft.appsScriptUrl.trim() !== config.appsScriptUrl.trim() ||
+      draft.sheetUrl.trim() !== config.sheetUrl.trim() ||
+      draft.sheetTabName.trim() !== config.sheetTabName.trim();
+
+    if (sourceChanged || !isMainShop || !isOnline) {
+      await onSaveConfig({ ...draft, configUpdatedAt: Date.now() }, false);
+      if (isMainShop && isOnline && isGitHubSyncConfigured(ghSettings)) {
+        const syncRes = await pushGlobalSecurityAndConfig(draft, {
+          commitMessage: `Update ${draft.shopName} store-config.json`,
+        });
+        if (syncRes.githubSynced) {
+          onNotify(`${draft.shopName} — Google Sheet ও GitHub-এ রিয়েল-টাইম আপডেট হয়েছে`);
+        } else if (syncRes.notes.length > 0) {
+          onNotify(syncRes.notes[0]);
+        }
       }
+      return;
+    }
+
+    const syncRes = await pushGlobalSecurityAndConfig(draft, {
+      commitMessage: `Update ${draft.shopName} store-config.json`,
+    });
+    const serverTs = syncRes.savedRemoteConfig?.updatedAt || Date.now();
+    await onSaveConfig({ ...draft, configUpdatedAt: serverTs }, true);
+
+    if (syncRes.appsScriptSynced && syncRes.githubSynced) {
+      onNotify(`${draft.shopName} — Google Sheet ও GitHub-এ রিয়েল-টাইম আপডেট হয়েছে`);
+    } else if (syncRes.appsScriptSynced) {
+      onNotify(`${draft.shopName} — Google Sheet-এ রিয়েল-টাইম আপডেট হয়েছে (সব ফোনে বদলে যাবে)`);
+    } else if (syncRes.githubSynced) {
+      onNotify(`${draft.shopName} — GitHub-এ রিয়েল-টাইম আপডেট হয়েছে`);
+    } else if (syncRes.notes.length > 0) {
+      onNotify(`⚠️ সার্ভারে সেভ হয়নি: ${syncRes.notes[0]}`);
+    } else {
+      onNotify(`${draft.shopName} এই ডিভাইসে সেভ হয়েছে`);
     }
   };
 
@@ -2616,26 +2641,46 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       {/* ─────────────────────────────────────────────────────────── */}
       <ThemeCustomizerPanel
         config={config}
+        darkMode={darkMode}
         isMainShop={isMainShop}
         isOnline={isOnline}
-        onSaveTheme={async (nextTheme: ThemeConfig | undefined) => {
+        onSaveTheme={async (nextTheme: ThemeConfig | undefined): Promise<ThemeSaveResult> => {
           const updated: SheetConfig = { ...config, theme: nextTheme };
-          await onSaveConfig(updated);
           if (isMainShop && isOnline) {
             const syncRes = await pushGlobalSecurityAndConfig(updated, {
               includeTheme: true,
               commitMessage: 'Update live app theme colors',
             });
+            const serverTs = syncRes.savedRemoteConfig?.updatedAt || Date.now();
+            await onSaveConfig({ ...updated, configUpdatedAt: serverTs }, true);
+
             if (syncRes.appsScriptSynced && syncRes.githubSynced) {
-              onNotify('রঙ Google Sheet ও GitHub-এ আপডেট হয়েছে — সবার ফোনে সাথে সাথে বদলে যাবে');
-            } else if (syncRes.appsScriptSynced) {
-              onNotify('রঙ Google Sheet-এ আপডেট হয়েছে — সবার ফোনে সাথে সাথে বদলে যাবে');
-            } else if (syncRes.githubSynced) {
-              onNotify('রঙ GitHub-এর মূল ফাইলে আপডেট হয়েছে — সবার ফোনে বদলে যাবে');
-            } else if (syncRes.notes.length > 0) {
-              onNotify(`⚠️ রঙ সার্ভারে সেভ হয়নি: ${syncRes.notes[0]}`);
+              const text = 'রঙ Google Sheet ও GitHub-এ সেভ হয়েছে — সব ফোনে সাথে সাথে বদলে যাবে।';
+              onNotify(text);
+              return { ok: true, text };
             }
+            if (syncRes.appsScriptSynced) {
+              const text = 'রঙ Google Sheet-এ রিয়েল-টাইম সেভ হয়েছে — সব ফোনে সাথে সাথে বদলে যাবে।';
+              onNotify(text);
+              return { ok: true, text };
+            }
+            if (syncRes.githubSynced) {
+              const text = 'রঙ GitHub-এর মূল ফাইলে আপডেট হয়েছে — সবার ফোনে বদলে যাবে।';
+              onNotify(text);
+              return { ok: true, text };
+            }
+            const errText =
+              syncRes.notes.length > 0
+                ? `রঙ এই ফোনে লেগেছে, কিন্তু সার্ভারে সেভ হয়নি: ${syncRes.notes[0]}`
+                : 'রঙ এই ফোনে লেগেছে — সব ফোনে বদলাতে Apps Script (v4) কোডটি Google Sheet-এ Deploy করুন।';
+            onNotify(errText);
+            return { ok: false, text: errText };
           }
+
+          await onSaveConfig({ ...updated, configUpdatedAt: Date.now() }, true);
+          const localText = 'রঙ শুধু এই ডিভাইসে সেভ হয়েছে (সব ফোনে বদলাতে অনলাইনে থাকুন)।';
+          onNotify(localText);
+          return { ok: false, text: localText };
         }}
         onNotify={onNotify}
       />
@@ -2647,12 +2692,14 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         isOnline={isOnline}
         onSaveBrand={async (nextBrand: PwaBrandConfig) => {
           const updated: SheetConfig = { ...config, pwaBrand: nextBrand };
-          await onSaveConfig(updated);
           if (isMainShop && isOnline) {
             const syncRes = await pushGlobalSecurityAndConfig(updated, {
               includeBrand: true,
               commitMessage: 'Update PWA app name in store-config.json',
             });
+            const serverTs = syncRes.savedRemoteConfig?.updatedAt || Date.now();
+            await onSaveConfig({ ...updated, configUpdatedAt: serverTs }, true);
+
             if (isGitHubSyncConfigured(ghSettings)) {
               try {
                 await publishPwaBrandingToGitHub(
@@ -2672,8 +2719,13 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
               onNotify('অ্যাপের নাম Google Sheet-এ রিয়েল-টাইম আপডেট হয়েছে (সবার ফোনে বদলে যাবে)');
             } else if (syncRes.notes.length > 0) {
               onNotify(`⚠️ সার্ভারে সেভ হয়নি: ${syncRes.notes[0]}`);
+            } else {
+              onNotify('অ্যাপের নাম এই ডিভাইসে সেভ হয়েছে (সব ফোনে নিতে Apps Script v4 Deploy করুন)');
             }
+            return;
           }
+          await onSaveConfig({ ...updated, configUpdatedAt: Date.now() }, true);
+          onNotify('অ্যাপের নাম ও আইকন এই ডিভাইসে সেভ হয়েছে');
         }}
         onNotify={onNotify}
       />

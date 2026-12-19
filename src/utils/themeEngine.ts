@@ -171,30 +171,39 @@ export function applyThemeToDocument(theme?: ThemeConfig | null, darkMode = fals
     root.style.removeProperty('--sg-primary-text');
   }
 
-  if (isValidHexColor(theme?.headerBg)) {
+  const effectiveHeader = isValidHexColor(theme?.headerBg)
+    ? theme.headerBg
+    : isValidHexColor(theme?.primary)
+      ? theme.primary
+      : null;
+
+  if (effectiveHeader) {
     root.setAttribute('data-has-header', '1');
-    root.style.setProperty('--sg-header-bg', theme.headerBg);
-    root.style.setProperty('--sg-header-bg-end', adjustHexBrightness(theme.headerBg, -26));
-    root.style.setProperty('--sg-header-text', getContrastText(theme.headerBg));
-    if (metaTheme) metaTheme.setAttribute('content', darkMode ? '#1a1a1a' : theme.headerBg);
+    root.style.setProperty('--sg-header-bg', effectiveHeader);
+    root.style.setProperty('--sg-header-bg-end', adjustHexBrightness(effectiveHeader, -26));
+    root.style.setProperty('--sg-header-text', getContrastText(effectiveHeader));
+    if (metaTheme) metaTheme.setAttribute('content', darkMode ? '#1a1a1a' : effectiveHeader);
   } else {
     root.removeAttribute('data-has-header');
     root.style.removeProperty('--sg-header-bg');
     root.style.removeProperty('--sg-header-bg-end');
     root.style.removeProperty('--sg-header-text');
     if (metaTheme) {
-      metaTheme.setAttribute(
-        'content',
-        darkMode ? '#1a1a1a' : theme?.primary || '#e11d48'
-      );
+      metaTheme.setAttribute('content', darkMode ? '#1a1a1a' : '#e11d48');
     }
   }
 
-  if (isValidHexColor(theme?.bottomNavBg)) {
+  const effectiveNav = isValidHexColor(theme?.bottomNavBg)
+    ? theme.bottomNavBg
+    : isValidHexColor(theme?.primary)
+      ? theme.primary
+      : null;
+
+  if (effectiveNav) {
     root.setAttribute('data-has-nav', '1');
-    root.style.setProperty('--sg-nav-bg', theme.bottomNavBg);
-    root.style.setProperty('--sg-nav-bg-end', adjustHexBrightness(theme.bottomNavBg, -26));
-    root.style.setProperty('--sg-nav-text', getContrastText(theme.bottomNavBg));
+    root.style.setProperty('--sg-nav-bg', effectiveNav);
+    root.style.setProperty('--sg-nav-bg-end', adjustHexBrightness(effectiveNav, -26));
+    root.style.setProperty('--sg-nav-text', getContrastText(effectiveNav));
   } else {
     root.removeAttribute('data-has-nav');
     root.style.removeProperty('--sg-nav-bg');

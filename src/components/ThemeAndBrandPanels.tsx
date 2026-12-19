@@ -24,32 +24,56 @@ import {
   PWA_ICON_GUIDELINES,
 } from '../utils/pwaBranding';
 import {
+  applyThemeToDocument,
   DEFAULT_THEME_COLORS,
   getContrastText,
   hasCustomTheme,
   THEME_PRESETS,
 } from '../utils/themeEngine';
 
+export interface ThemeSaveResult {
+  ok: boolean;
+  text: string;
+}
+
 interface ThemeCustomizerPanelProps {
   config: SheetConfig;
+  darkMode?: boolean;
   isMainShop: boolean;
   isOnline: boolean;
-  onSaveTheme: (theme: ThemeConfig | undefined) => Promise<void>;
+  onSaveTheme: (theme: ThemeConfig | undefined) => Promise<ThemeSaveResult>;
   onNotify: (msg: string) => void;
 }
 
 export const ThemeCustomizerPanel: React.FC<ThemeCustomizerPanelProps> = ({
   config,
+  darkMode = false,
   onSaveTheme,
-  onNotify,
 }) => {
   const [open, setOpen] = useState(false);
   const [draftTheme, setDraftTheme] = useState<ThemeConfig>(config.theme || {});
   const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<ThemeSaveResult | null>(null);
 
   useEffect(() => {
     setDraftTheme(config.theme || {});
   }, [config.theme]);
+
+  // Live preview directly on the real app while this panel is open; revert on close if unsaved
+  useEffect(() => {
+    if (open) {
+      applyThemeToDocument(hasCustomTheme(draftTheme) ? draftTheme : undefined, darkMode);
+    } else {
+      applyThemeToDocument(config.theme, darkMode);
+    }
+  }, [open, draftTheme, config.theme, darkMode]);
+
+  // Always restore saved theme when leaving Settings
+  useEffect(() => {
+    return () => {
+      applyThemeToDocument(config.theme, darkMode);
+    };
+  }, [config.theme, darkMode]);
 
   const effectivePrimary = draftTheme.primary || DEFAULT_THEME_COLORS.primary;
   const effectiveHeader = draftTheme.headerBg || effectivePrimary;
@@ -63,18 +87,26 @@ export const ThemeCustomizerPanel: React.FC<ThemeCustomizerPanelProps> = ({
 
   const handleSave = async () => {
     setSaving(true);
+    setFeedback(null);
     try {
-      await onSaveTheme(hasCustomTheme(draftTheme) ? draftTheme : undefined);
-      onNotify('অ্যাপের রঙ ও থিম সেভ হয়েছে');
+      const nextTheme = hasCustomTheme(draftTheme) ? draftTheme : undefined;
+      const res = await onSaveTheme(nextTheme);
+      setFeedback(res);
     } finally {
       setSaving(false);
     }
   };
 
   const handleReset = async () => {
+    setSaving(true);
+    setFeedback(null);
     setDraftTheme({});
-    await onSaveTheme(undefined);
-    onNotify('ডিফল্ট রোজ থিম ফিরিয়ে আনা হয়েছে');
+    try {
+      const res = await onSaveTheme(undefined);
+      setFeedback(res);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const colorFields: Array<{
@@ -202,13 +234,25 @@ export const ThemeCustomizerPanel: React.FC<ThemeCustomizerPanelProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => void handleReset()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-zinc-700"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-zinc-700 disabled:opacity-55"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   ডিফল্ট রঙ
                 </button>
               </div>
+              {feedback && (
+                <div
+                  className={`p-2.5 rounded-xl border text-[11px] font-semibold ${
+                    feedback.ok
+                      ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-amber-50 dark:bg-amber-950/35 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200'
+                  }`}
+                >
+                  {feedback.text}
+                </div>
+              )}
             </div>
 
             {/* Live Mini Mobile Preview */}
@@ -360,7 +404,6 @@ export const PwaBrandPanel: React.FC<PwaBrandPanelProps> = ({
 
   const handleSaveLocal = async () => {
     await onSaveBrand(currentBrand);
-    onNotify('অ্যাপের ইনস্টল নাম ও আইকন এই ডিভাইসে সেভ হয়েছে');
   };
 
   const handleDownloadAllFiles = () => {
