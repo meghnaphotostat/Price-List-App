@@ -68,8 +68,11 @@ const ESTIMATE_KEY = 'sujan_pricelist_estimate_v1';
 const POPULAR_KEY = 'sujan_pricelist_popular_v1';
 const PENDING_SYNC_KEY = 'sujan_pricelist_pending_sync_v1';
 
-const DEFAULT_APPS_SCRIPT_URL =
+const LEGACY_V1_APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbw2mshfknelM4G2n4lVvgSCgY2qCi3ev4Z9oHXCylXwOP6mP8aHh8pyfzpRFE9UZgbjVQ/exec';
+
+const DEFAULT_APPS_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbxNpcMCS_9ruox2OEW-ofwUxoSE-MGLPordeUs_y0ZdAjdZTY8DCIuDstSkEmMIcx19JA/exec';
 
 export interface LiveServerStatus {
   reachable: boolean;
@@ -143,6 +146,18 @@ function loadSavedConfig(): SheetConfig {
         ...DEFAULT_CONFIG,
         ...parsed,
         mode: 'apps_script',
+        appsScriptUrl: DEFAULT_APPS_SCRIPT_URL,
+      };
+    }
+    // Auto-migrate devices still pointing to the retired v1 Apps Script URL to live v5
+    if (
+      !isManuallyDisconnected() &&
+      parsed.mode === 'apps_script' &&
+      parsed.appsScriptUrl?.trim() === LEGACY_V1_APPS_SCRIPT_URL
+    ) {
+      return {
+        ...DEFAULT_CONFIG,
+        ...parsed,
         appsScriptUrl: DEFAULT_APPS_SCRIPT_URL,
       };
     }
@@ -579,7 +594,7 @@ export default function App() {
         ...publishedPatch,
         shopId: 'main',
         configUpdatedAt: pubTs || 0,
-        theme: publishedPatch.theme,
+        theme: publishedPatch.theme !== undefined ? publishedPatch.theme : current.theme,
         pwaBrand: publishedPatch.pwaBrand
           ? { ...current.pwaBrand, ...publishedPatch.pwaBrand }
           : current.pwaBrand,
