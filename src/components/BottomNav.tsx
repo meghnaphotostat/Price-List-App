@@ -53,7 +53,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   return (
     <nav
       aria-label="প্রধান নেভিগেশন"
-      className="no-print fixed bottom-0 inset-x-0 z-40 rounded-t-[20px] sm:rounded-t-3xl bg-gradient-to-t from-rose-700 via-rose-600 to-rose-600 dark:from-[#1b0c12] dark:via-[#251118] dark:to-[#2e151e] border-t border-x border-rose-300/35 dark:border-rose-900/50 shadow-[0_-6px_20px_-6px_rgba(190,18,60,0.32),inset_0_1px_0_rgba(255,255,255,0.22)] dark:shadow-[0_-8px_24px_-4px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.08)] transition-colors duration-300"
+      className="sg-bottom-nav no-print fixed bottom-0 inset-x-0 z-40 rounded-t-[20px] sm:rounded-t-3xl bg-gradient-to-t from-rose-700 via-rose-600 to-rose-600 dark:from-[#1b0c12] dark:via-[#251118] dark:to-[#2e151e] border-t border-x border-rose-300/35 dark:border-rose-900/50 shadow-[0_-6px_20px_-6px_rgba(190,18,60,0.32),inset_0_1px_0_rgba(255,255,255,0.22)] dark:shadow-[0_-8px_24px_-4px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.08)] transition-colors duration-300"
     >
       <div className="max-w-xl mx-auto h-11 sm:h-12 px-2.5 grid grid-cols-3 items-center gap-1.5">
         {items.map((item) => (
@@ -64,7 +64,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
             aria-current={item.active ? 'page' : undefined}
             className={`relative h-8 sm:h-9 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all duration-200 active:scale-95 whitespace-nowrap ${
               item.active
-                ? 'bg-white text-rose-700 dark:bg-rose-600 dark:text-white font-bold shadow-[0_2px_10px_rgba(136,19,55,0.28),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.2)]'
+                ? 'sg-nav-active bg-white text-rose-700 dark:bg-rose-600 dark:text-white font-bold shadow-[0_2px_10px_rgba(136,19,55,0.28),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.2)]'
                 : 'text-rose-100/85 hover:text-white hover:bg-white/10 dark:text-rose-200/75 dark:hover:text-white dark:hover:bg-white/8 font-medium'
             }`}
           >

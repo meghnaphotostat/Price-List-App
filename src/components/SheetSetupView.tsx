@@ -34,19 +34,45 @@ import { APPS_SCRIPT_BACKEND_CODE, buildSampleCsv } from '../data/appsScriptTemp
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import {
   PriceRow,
+  PwaBrandConfig,
   SheetConfig,
   SheetMode,
   SheetSchemaInfo,
+  ShopProfile,
   StockStatus,
+  ThemeConfig,
 } from '../types/pricelist';
-import { normalizeImageUrl } from '../utils/googleSheets';
-import { buildCustomerShareUrl } from '../utils/storeConfig';
+import { PwaBrandPanel, ThemeCustomizerPanel } from './ThemeAndBrandPanels';
+import {
+  normalizeImageUrl,
+  saveRemoteAppConfigViaAppsScript,
+} from '../utils/googleSheets';
+import {
+  buildCustomerShareUrl,
+  buildPublishedStoreConfigPayload,
+  buildShopPermissionShareUrl,
+} from '../utils/storeConfig';
+import {
+  clearGitHubSyncSettings,
+  GitHubSyncSettings,
+  isGitHubSyncConfigured,
+  loadGitHubSyncSettings,
+  publishPwaBrandingToGitHub,
+  publishStoreConfigToGitHub,
+  saveGitHubSyncSettings,
+} from '../utils/githubSync';
 import {
   AccessGrant,
   addAccessGrant,
   changeMasterPin,
+  createSaltedPinHash,
+  disableTwoStepVerification,
+  exportRemotePinAuth,
   getAccessGrants,
+  isTwoStepEnabled,
+  RemotePinAuth,
   revokeAccessGrant,
+  setTwoStepVerification,
 } from '../utils/pinAuth';
 import {
   convertToBnDigit,
@@ -67,6 +93,12 @@ interface SheetSetupViewProps {
   sheetSchema: SheetSchemaInfo;
   unlockedLabel: string;
   isMasterAdmin: boolean;
+  isMainShop: boolean;
+  activeShopId: string;
+  shopProfiles: ShopProfile[];
+  onSwitchShop: (shopId: string) => Promise<void>;
+  onSaveShopProfile: (profile: ShopProfile) => void;
+  onDeleteShopProfile: (shopId: string) => void;
   onSaveConfig: (next: SheetConfig) => Promise<void>;
   onVerifySheet: () => Promise<boolean>;
   onDeleteConnection: () => void;
@@ -101,6 +133,12 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   sheetSchema,
   unlockedLabel,
   isMasterAdmin,
+  isMainShop,
+  activeShopId,
+  shopProfiles,
+  onSwitchShop,
+  onSaveShopProfile,
+  onDeleteShopProfile,
   onSaveConfig,
   onVerifySheet,
   onDeleteConnection,
@@ -122,6 +160,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   const [openPriceEditor, setOpenPriceEditor] = useState(false);
   const [openAddProduct, setOpenAddProduct] = useState(false);
   const [openAppInfo, setOpenAppInfo] = useState(false);
+  const [openMultiShop, setOpenMultiShop] = useState(false);
   const [openSheetConnection, setOpenSheetConnection] = useState(false);
 
   // Sheet verification state for Edit & New Product panels
@@ -655,13 +694,311 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
     onNotify(`${label}-এর অ্যাক্সেস বাতিল হয়েছে`);
   };
 
-  const handleChangeMasterPin = (e: React.FormEvent) => {
+  const [ghSettings, setGhSettings] = useState<GitHubSyncSettings>(() => loadGitHubSyncSettings());
+  const [ghSyncing, setGhSyncing] = useState(false);
+  const [ghStatusMsg, setGhStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pinFeedback, setPinFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const pushGlobalSecurityAndConfig = async (
+    targetConfig: SheetConfig,
+    opts?: {
+      currentPin?: string;
+      currentTwoStepCode?: string;
+      pinAuth?: RemotePinAuth;
+      commitMessage?: string;
+    }
+  ): Promise<{ appsScriptSynced: boolean; githubSynced: boolean; notes: string[] }> => {
+    const notes: string[] = [];
+    let appsScriptSynced = false;
+    let githubSynced = false;
+
+    if (
+      isMainShop &&
+      isOnline &&
+      targetConfig.mode === 'apps_script' &&
+      targetConfig.appsScriptUrl.trim() &&
+      opts?.currentPin
+    ) {
+      try {
+        await saveRemoteAppConfigViaAppsScript(
+          targetConfig.appsScriptUrl,
+          opts.currentPin,
+          {
+            shopName: targetConfig.shopName.trim(),
+            shopOwner: targetConfig.shopOwner.trim(),
+            shopAddress: targetConfig.shopAddress.trim(),
+            autoRefreshSeconds: targetConfig.autoRefreshSeconds,
+            updatedAt: Date.now(),
+            pinAuth: opts.pinAuth ?? exportRemotePinAuth(),
+          },
+          opts.currentTwoStepCode
+        );
+        appsScriptSynced = true;
+      } catch (err) {
+        notes.push(err instanceof Error ? err.message : 'Apps Script-এ সিঙ্ক হয়নি');
+      }
+    }
+
+    if (isMainShop && isOnline && isGitHubSyncConfigured(ghSettings)) {
+      try {
+        await publishStoreConfigToGitHub(
+          ghSettings,
+          targetConfig,
+          opts?.commitMessage || 'Update live store-config.json'
+        );
+        githubSynced = true;
+      } catch (err) {
+        notes.push(err instanceof Error ? err.message : 'GitHub-এ সেভ হয়নি');
+      }
+    }
+
+    return { appsScriptSynced, githubSynced, notes };
+  };
+
+  const handleSaveGitHubSettings = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = changeMasterPin(currAdminPin, nextAdminPin);
-    onNotify(res.message);
-    if (res.ok) {
-      setCurrAdminPin('');
-      setNextAdminPin('');
+    const cleanedRepo = ghSettings.repo
+      .trim()
+      .replace(/^https?:\/\/github\.com\//i, '')
+      .replace(/\.git$/i, '')
+      .replace(/\/+$/, '');
+    const next: GitHubSyncSettings = {
+      repo: cleanedRepo,
+      branch: ghSettings.branch.trim() || 'main',
+      token: ghSettings.token.trim(),
+    };
+    setGhSettings(next);
+    saveGitHubSyncSettings(next);
+    if (isGitHubSyncConfigured(next)) {
+      setGhStatusMsg({
+        ok: true,
+        text: 'GitHub কানেকশন এই ফোনে নিরাপদে সেভ হয়েছে (টোকেন কখনো GitHub-এ যায় না)।',
+      });
+      onNotify('GitHub রিয়েল-টাইম সিংক সংরক্ষিত হয়েছে');
+    } else {
+      setGhStatusMsg({
+        ok: false,
+        text: 'সঠিক রিপোজিটরি (যেমন: username/repo) ও Token লিখুন।',
+      });
+    }
+  };
+
+  const handlePushNowToGitHub = async () => {
+    if (!isGitHubSyncConfigured(ghSettings)) {
+      onNotify('আগে GitHub রিপোজিটরি ও Token সেভ করুন');
+      return;
+    }
+    setGhSyncing(true);
+    setGhStatusMsg(null);
+    try {
+      await onSaveConfig(draft);
+      const { updatedFiles } = await publishStoreConfigToGitHub(
+        ghSettings,
+        draft,
+        `Update ${draft.shopName} config & security hashes`
+      );
+      setGhStatusMsg({
+        ok: true,
+        text: `সফল! ${updatedFiles.join(' ও ')} GitHub-এ আপডেট হয়েছে। ৩০–৬০ সেকেন্ডে সবার মোবাইলে নতুন তথ্য ও পিন কার্যকর হবে।`,
+      });
+      onNotify('GitHub-এ রিয়েল-টাইম আপডেট সফল হয়েছে');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'GitHub-এ আপডেট করা যায়নি';
+      setGhStatusMsg({ ok: false, text: msg });
+      onNotify(msg);
+    } finally {
+      setGhSyncing(false);
+    }
+  };
+
+  const handleChangeMasterPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const oldPin = currAdminPin;
+    const res = changeMasterPin(oldPin, nextAdminPin);
+    if (!res.ok) {
+      setPinFeedback({ ok: false, text: res.message });
+      onNotify(res.message);
+      return;
+    }
+    setCurrAdminPin('');
+    setNextAdminPin('');
+
+    const syncRes = await pushGlobalSecurityAndConfig(draft, {
+      currentPin: oldPin,
+      pinAuth: res.pinAuth,
+      commitMessage: 'Update Master PIN hash in store-config.json',
+    });
+
+    if (syncRes.githubSynced && syncRes.appsScriptSynced) {
+      const msg = 'নতুন পিন GitHub ও Apps Script-এ রিয়েল-টাইম আপডেট হয়েছে (সব ফোনে কার্যকর)।';
+      setPinFeedback({ ok: true, text: msg });
+      onNotify(msg);
+    } else if (syncRes.githubSynced) {
+      const msg = 'নতুন পিন সরাসরি GitHub-এর মূল ফাইলে আপডেট হয়েছে (৩০–৬০ সেকেন্ডে সবার ফোনে চালু হবে)।';
+      setPinFeedback({ ok: true, text: msg });
+      onNotify(msg);
+    } else if (syncRes.appsScriptSynced) {
+      const msg = 'নতুন পিন Apps Script-এ রিয়েল-টাইম আপডেট হয়েছে।';
+      setPinFeedback({ ok: true, text: msg });
+      onNotify(msg);
+    } else if (syncRes.notes.length > 0) {
+      const msg = `নতুন পিন ফোনে সেভ হয়েছে। (${syncRes.notes[0]})`;
+      setPinFeedback({ ok: true, text: msg });
+      onNotify(msg);
+    } else {
+      const msg = 'নতুন পিন এই ফোনে সেভ হয়েছে — GitHub-এর সবার ফোনে আপডেট করতে নিচের GitHub রিয়েল-টাইম সিংক চালু করুন।';
+      setPinFeedback({ ok: true, text: msg });
+      onNotify('নতুন পিন সেভ হয়েছে');
+    }
+  };
+
+  // Two-Step Verification (2nd layer PIN) state
+  const [twoStepOn, setTwoStepOn] = useState<boolean>(() => isTwoStepEnabled());
+  const [twoStepMasterPin, setTwoStepMasterPin] = useState('');
+  const [twoStepNewCode, setTwoStepNewCode] = useState('');
+  const [twoStepCurrCode, setTwoStepCurrCode] = useState('');
+
+  const handleEnableOrUpdateTwoStep = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const oldPin = twoStepMasterPin;
+    const oldTwoStep = twoStepCurrCode;
+    const res = setTwoStepVerification(oldPin, twoStepNewCode);
+    if (!res.ok) {
+      onNotify(res.message);
+      return;
+    }
+    setTwoStepOn(true);
+    setTwoStepMasterPin('');
+    setTwoStepNewCode('');
+
+    const syncRes = await pushGlobalSecurityAndConfig(draft, {
+      currentPin: oldPin,
+      currentTwoStepCode: oldTwoStep,
+      pinAuth: res.pinAuth,
+      commitMessage: 'Update 2-step verification hash in store-config.json',
+    });
+
+    if (syncRes.githubSynced || syncRes.appsScriptSynced) {
+      onNotify(
+        `টু-স্টেপ চালু ও ${[
+          syncRes.githubSynced ? 'GitHub' : '',
+          syncRes.appsScriptSynced ? 'Apps Script' : '',
+        ]
+          .filter(Boolean)
+          .join(' + ')}-এ আপডেট হয়েছে`
+      );
+    } else {
+      onNotify(res.message);
+    }
+  };
+
+  const handleDisableTwoStep = async () => {
+    const oldPin = twoStepMasterPin;
+    const oldTwoStep = twoStepCurrCode;
+    const res = disableTwoStepVerification(oldPin, oldTwoStep);
+    if (!res.ok) {
+      onNotify(res.message);
+      return;
+    }
+    setTwoStepOn(false);
+    setTwoStepMasterPin('');
+    setTwoStepCurrCode('');
+
+    const syncRes = await pushGlobalSecurityAndConfig(draft, {
+      currentPin: oldPin,
+      currentTwoStepCode: oldTwoStep,
+      pinAuth: res.pinAuth,
+      commitMessage: 'Disable 2-step verification in store-config.json',
+    });
+
+    if (syncRes.githubSynced || syncRes.appsScriptSynced) {
+      onNotify('টু-স্টেপ বন্ধ ও রিয়েল-টাইম আপডেট হয়েছে');
+    } else {
+      onNotify(res.message);
+    }
+  };
+
+  // ── SECTION 3B: Multi-Shop / Separate Shop Manager (Master Admin only) ──
+  const [newShopName, setNewShopName] = useState('');
+  const [newShopOwner, setNewShopOwner] = useState('');
+  const [newShopAddress, setNewShopAddress] = useState('');
+  const [newShopPin, setNewShopPin] = useState('');
+  const [newShopMode, setNewShopMode] = useState<SheetMode>('demo');
+  const [newShopSheetUrl, setNewShopSheetUrl] = useState('');
+  const [newShopScriptUrl, setNewShopScriptUrl] = useState('');
+  const [copiedShopKey, setCopiedShopKey] = useState<string | null>(null);
+
+  const handleCreateShopProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newShopName.trim();
+    if (!cleanName) {
+      onNotify('নতুন দোকানের নাম লিখুন');
+      return;
+    }
+    const pinHashed = createSaltedPinHash(newShopPin);
+    if (!pinHashed) {
+      onNotify('দোকানের জন্য কমপক্ষে ৪ ডিজিট/অক্ষরের অনুমতি পিন দিন');
+      return;
+    }
+
+    const effectiveMode: SheetMode =
+      newShopMode === 'apps_script' && newShopScriptUrl.trim()
+        ? 'apps_script'
+        : newShopMode === 'sheet_csv' && newShopSheetUrl.trim()
+          ? 'sheet_csv'
+          : 'demo';
+
+    const profile: ShopProfile = {
+      id: `s${Date.now().toString(36)}`,
+      shopName: cleanName,
+      shopOwner: newShopOwner.trim(),
+      shopAddress: newShopAddress.trim(),
+      mode: effectiveMode,
+      sheetUrl: effectiveMode === 'sheet_csv' ? newShopSheetUrl.trim() : '',
+      sheetTabName: '',
+      appsScriptUrl: effectiveMode === 'apps_script' ? newShopScriptUrl.trim() : '',
+      autoRefreshSeconds: 15,
+      pinSalt: pinHashed.salt,
+      pinHash: pinHashed.hash,
+      createdAt: new Date().toLocaleDateString('bn-BD'),
+    };
+    onSaveShopProfile(profile);
+    setNewShopName('');
+    setNewShopOwner('');
+    setNewShopAddress('');
+    setNewShopPin('');
+    setNewShopMode('demo');
+    setNewShopSheetUrl('');
+    setNewShopScriptUrl('');
+  };
+
+  const handleCopyShopLink = async (profile: ShopProfile, type: 'owner' | 'customer') => {
+    try {
+      const url =
+        type === 'owner'
+          ? buildShopPermissionShareUrl(profile)
+          : buildCustomerShareUrl({
+              mode: profile.mode,
+              sheetUrl: profile.sheetUrl,
+              sheetTabName: profile.sheetTabName,
+              appsScriptUrl: profile.appsScriptUrl,
+              autoRefreshSeconds: profile.autoRefreshSeconds,
+              shopName: profile.shopName,
+              shopOwner: profile.shopOwner,
+              shopAddress: profile.shopAddress,
+              shopId: profile.id,
+            });
+      await navigator.clipboard.writeText(url);
+      const marker = `${profile.id}-${type}`;
+      setCopiedShopKey(marker);
+      onNotify(
+        type === 'owner'
+          ? `${profile.shopName}-এর অনুমতি লিংক কপি হয়েছে (পিন দিয়ে সেটিংস খুলবে)`
+          : `${profile.shopName}-এর কাস্টমার লিংক কপি হয়েছে`
+      );
+      setTimeout(() => setCopiedShopKey((prev) => (prev === marker ? null : prev)), 2500);
+    } catch {
+      onNotify('লিংক কপি করা যায়নি');
     }
   };
 
@@ -672,6 +1009,16 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
   const handleSaveConfigSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     await onSaveConfig(draft);
+    if (isMainShop && isOnline && isGitHubSyncConfigured(ghSettings)) {
+      const syncRes = await pushGlobalSecurityAndConfig(draft, {
+        commitMessage: `Update ${draft.shopName} store-config.json`,
+      });
+      if (syncRes.githubSynced) {
+        onNotify(`${draft.shopName} — GitHub-এ রিয়েল-টাইম আপডেট হয়েছে`);
+      } else if (syncRes.notes.length > 0) {
+        onNotify(syncRes.notes[0]);
+      }
+    }
   };
 
   const handleDownloadSampleCsv = () => {
@@ -760,15 +1107,59 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onLockSettings}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-100 hover:bg-rose-50 dark:hover:bg-zinc-700 active:scale-95 text-xs font-bold transition-all shadow-2xs"
-        >
-          <Lock className="w-3.5 h-3.5 text-rose-600" />
-          লক ও বের হন
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setOpenAppInfo(true);
+              setTimeout(() => {
+                const el = document.getElementById('pin-change-section');
+                if (el) {
+                  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  el.classList.add('ring-2', 'ring-rose-500');
+                  setTimeout(() => el.classList.remove('ring-2', 'ring-rose-500'), 2000);
+                }
+              }, 150);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white active:scale-95 text-xs font-bold transition-all shadow-2xs"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            পিন পরিবর্তন করুন
+          </button>
+          <button
+            type="button"
+            onClick={onLockSettings}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-100 hover:bg-rose-50 dark:hover:bg-zinc-700 active:scale-95 text-xs font-bold transition-all shadow-2xs"
+          >
+            <Lock className="w-3.5 h-3.5 text-rose-600" />
+            লক ও বের হন
+          </button>
+        </div>
       </div>
+
+      {/* Active Secondary Shop Notice */}
+      {!isMainShop && (
+        <div className="animate-fade-up bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/70 rounded-2xl p-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-bold text-amber-900 dark:text-amber-200 truncate">
+              আলাদা দোকান মোড চালু: {config.shopName}
+            </div>
+            <p className="text-[11px] text-amber-800/85 dark:text-amber-300/90">
+              এই দোকানের প্রোডাক্ট, দর হিসাব ও গুগল শিট মূল অ্যাপ থেকে সম্পূর্ণ আলাদা সংরক্ষিত থাকে।
+            </p>
+          </div>
+          {isMasterAdmin && (
+            <button
+              type="button"
+              onClick={() => void onSwitchShop('main')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors shrink-0"
+            >
+              <Store className="w-3.5 h-3.5" />
+              মূল দোকানে ফিরুন
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Quick App Install (PWA) & New User Setup Guide Card */}
       <div className="animate-fade-up bg-white dark:bg-[#262626] p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs space-y-3">
@@ -823,20 +1214,43 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
         </div>
 
         {showManualInstallHelp && !isInstalled && (
-          <div className="animate-fade-up p-3 rounded-xl bg-slate-50 dark:bg-zinc-900/70 border border-slate-200 dark:border-zinc-700 text-xs text-slate-700 dark:text-zinc-200 leading-relaxed">
+          <div className="animate-fade-up p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-900/70 border border-slate-200 dark:border-zinc-700 text-xs text-slate-700 dark:text-zinc-200 leading-relaxed space-y-2.5">
             {isIOS ? (
               <p>
-                <strong>iPhone / iPad-এ ইনস্টল:</strong> নিচের ব্রাউজারের{' '}
-                <strong>Share</strong> বাটনে চাপ দিন এবং{' '}
-                <strong>Add to Home Screen</strong> নির্বাচন করুন।
+                <strong>iPhone / iPad-এ ইনস্টল:</strong> নিচের <strong>Safari</strong> ব্রাউজারের{' '}
+                <strong>Share</strong> বাটনে চাপ দিয়ে <strong>Add to Home Screen</strong> সিলেক্ট করুন।
               </p>
             ) : (
-              <p>
-                <strong>সরাসরি ইনস্টল নির্দেশিকা:</strong> ব্রাউজারের ডান কোণার{' '}
-                <strong>⋮ (মেনু)</strong> বা এড্রেস বারের{' '}
-                <strong>Install / Add to Home screen</strong> অপশনে চাপ দিন। (HTTPS বা লাইভ সাইটে সরাসরি ইনস্টল পপ-আপ চলে আসে)
-              </p>
+              <div className="space-y-1">
+                <p>
+                  <strong>মোবাইল / পিসিতে সরাসরি ইনস্টল করতে:</strong>
+                </p>
+                <p>
+                  • <strong>Android Chrome / Edge:</strong> উপরের ডান কোণার <strong>⋮ (মেনু)</strong> → <strong>Install app / Add to Home screen</strong> চাপুন।
+                </p>
+                <p>
+                  • <strong>PC (Chrome / Edge):</strong> এড্রেস বারের ডান পাশের <strong>ইনস্টল আইকন (⊕ / 💻)</strong>-এ ক্লিক করুন।
+                </p>
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  * আপনি যদি WhatsApp/Facebook/Messenger-এর ভেতর থেকে খুলে থাকেন, তবে নিচে থেকে লিংক কপি করে <strong>Google Chrome / Edge</strong>-এ খুলুন — তখন সরাসরি ইনস্টল পপ-আপ আসবে।
+                </p>
+              </div>
             )}
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(window.location.href);
+                  onNotify('অ্যাপ লিংক কপি হয়েছে — Chrome/Safari-তে খুলে ইনস্টল করুন');
+                } catch {
+                  onNotify('লিংক কপি করা যায়নি');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-[11px] font-bold hover:opacity-90"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Chrome/Browser-এ খুলতে লিংক কপি করুন
+            </button>
           </div>
         )}
       </div>
@@ -1857,13 +2271,15 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
             </h3>
           </div>
 
-          {!isMasterAdmin ? (
-            <p className="text-xs text-slate-600 dark:text-zinc-300">
-              পিন পরিবর্তন ও নতুন অ্যাক্সেস তৈরি বা বাতিল করার ক্ষমতা শুধুমাত্র প্রধান অ্যাডমিনের কাছে সংরক্ষিত।
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Named Access Grants */}
+          {!isMasterAdmin && (
+            <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/60 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+              আপনি <strong>{unlockedLabel}</strong> অ্যাক্সেস পিন দিয়ে ঢুকেছেন। প্রধান পিন বদলাতে, টু-স্টেপ চালু করতে বা GitHub সিংক করতে অবশ্যই বর্তমান <strong>প্রধান অ্যাডমিন পিন</strong> দিতে হবে।
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Named Access Grants (Master Admin only) */}
+              {isMasterAdmin && (
               <div className="space-y-2.5">
                 <p className="text-xs font-bold text-slate-700 dark:text-zinc-200">
                   অন্য কাউকে সেটিংস অ্যাক্সেস দিন (শুধু যাদের পিন দেবেন তারাই ঢুকতে পারবে):
@@ -1923,11 +2339,15 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                   </div>
                 )}
               </div>
+              )}
 
-              {/* Change Master Admin PIN */}
-              <div className="space-y-2.5">
+              {/* Change Master Admin PIN (Always visible, protected by current Master PIN SHA-256 verification) */}
+              <div
+                id="pin-change-section"
+                className={`space-y-2.5 p-2.5 -m-2.5 rounded-xl transition-all ${isMasterAdmin ? '' : 'lg:col-span-2'}`}
+              >
                 <p className="text-xs font-bold text-slate-700 dark:text-zinc-200">
-                  প্রধান অ্যাডমিন পিন পরিবর্তন করুন:
+                  প্রধান অ্যাডমিন পিন পরিবর্তন করুন (পুরোনো পিন → নতুন পিন):
                 </p>
                 <form onSubmit={handleChangeMasterPin} className="flex flex-wrap gap-2">
                   <input
@@ -1936,8 +2356,8 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                     autoComplete="current-password"
                     value={currAdminPin}
                     onChange={(e) => setCurrAdminPin(e.target.value)}
-                    placeholder="বর্তমান পিন"
-                    className="flex-1 min-w-[110px] px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    placeholder="বর্তমান প্রধান পিন"
+                    className="flex-1 min-w-[120px] px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
                   />
                   <input
                     type="password"
@@ -1946,7 +2366,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                     value={nextAdminPin}
                     onChange={(e) => setNextAdminPin(e.target.value)}
                     placeholder="নতুন পিন (৪+)"
-                    className="flex-1 min-w-[110px] px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    className="flex-1 min-w-[120px] px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
                   />
                   <button
                     type="submit"
@@ -1956,9 +2376,196 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                     পিন বদলান
                   </button>
                 </form>
+                {pinFeedback && (
+                  <div
+                    className={`p-2 rounded-lg border text-[11px] font-semibold ${
+                      pinFeedback.ok
+                        ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+                        : 'bg-red-50 dark:bg-red-950/35 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    {pinFeedback.text}
+                  </div>
+                )}
               </div>
+
+              {/* Two-Step Verification (2nd Layer Security Code) */}
+              <div className="lg:col-span-2 pt-3 border-t border-slate-200/80 dark:border-zinc-700/80 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck
+                      className={`w-4 h-4 shrink-0 ${
+                        twoStepOn ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                      }`}
+                    />
+                    <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                      টু-স্টেপ ভেরিফিকেশন (২য় ধাপের পিন নিরাপত্তা)
+                    </span>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                      twoStepOn
+                        ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    {twoStepOn ? 'চালু আছে' : 'বন্ধ আছে'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
+                  এটি চালু থাকলে প্রধান অ্যাডমিন পিন দেওয়ার পরও সেটিংসে ঢুকতে ২য় ধাপের ভেরিফিকেশন কোড লাগবে।
+                </p>
+
+                <form
+                  onSubmit={handleEnableOrUpdateTwoStep}
+                  className="flex flex-wrap gap-2 items-center"
+                >
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="current-password"
+                    value={twoStepMasterPin}
+                    onChange={(e) => setTwoStepMasterPin(e.target.value)}
+                    placeholder="বর্তমান অ্যাডমিন পিন"
+                    className="flex-1 min-w-[130px] px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={twoStepNewCode}
+                    onChange={(e) => setTwoStepNewCode(e.target.value)}
+                    placeholder={
+                      twoStepOn ? 'নতুন ২য় ধাপের কোড (৪+)' : '২য় ধাপের কোড সেট করুন (৪+)'
+                    }
+                    className="flex-1 min-w-[150px] px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    {twoStepOn ? 'কোড আপডেট' : 'টু-স্টেপ চালু করুন'}
+                  </button>
+                </form>
+
+                {twoStepOn && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={twoStepCurrCode}
+                      onChange={(e) => setTwoStepCurrCode(e.target.value)}
+                      placeholder="বন্ধ করতে বর্তমান ২য় কোড"
+                      className="flex-1 min-w-[150px] px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleDisableTwoStep()}
+                      className="px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-bold hover:bg-red-100"
+                    >
+                      টু-স্টেপ বন্ধ করুন
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Real-Time GitHub Sync (Push Shop Name, Apps Script URL, PIN & 2FA directly to GitHub) */}
+              {isMainShop && (
+                <div className="lg:col-span-2 pt-3 border-t border-slate-200/80 dark:border-zinc-700/80 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Code2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                        GitHub রিয়েল-টাইম সিংক (পুরো অ্যাপ ও পিন গ্লোবাল আপডেট)
+                      </span>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                        isGitHubSyncConfigured(ghSettings)
+                          ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                          : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
+                      }`}
+                    >
+                      {isGitHubSyncConfigured(ghSettings) ? 'যুক্ত আছে' : 'ঐচ্ছিক'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
+                    একবার আপনার GitHub Repo ও Fine-grained Token (Contents: Read &amp; Write) বসালে দোকানের নাম, Apps Script লিংক, নতুন পিন বা ২-স্টেপ কোড বদলানোর সাথে সাথেই সরাসরি GitHub-এর <code className="px-1 rounded bg-slate-200/70 dark:bg-zinc-800">docs/store-config.json</code> আপডেট হয়ে সবার মোবাইলে চলে যাবে। Token শুধু আপনার এই ব্রাউজারেই থাকবে।
+                  </p>
+
+                  <form onSubmit={handleSaveGitHubSettings} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={ghSettings.repo}
+                      onChange={(e) => setGhSettings((p) => ({ ...p, repo: e.target.value }))}
+                      placeholder="username/repo-name"
+                      className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    />
+                    <input
+                      type="text"
+                      value={ghSettings.branch}
+                      onChange={(e) => setGhSettings((p) => ({ ...p, branch: e.target.value }))}
+                      placeholder="Branch (যেমন: main)"
+                      className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    />
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={ghSettings.token}
+                      onChange={(e) => setGhSettings((p) => ({ ...p, token: e.target.value }))}
+                      placeholder="GitHub Personal Access Token"
+                      className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    />
+                    <div className="sm:col-span-3 flex flex-wrap items-center gap-2">
+                      <button
+                        type="submit"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-xs font-bold hover:opacity-90"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        GitHub তথ্য সেভ করুন
+                      </button>
+                      {isGitHubSyncConfigured(ghSettings) && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={ghSyncing || !isOnline}
+                            onClick={() => void handlePushNowToGitHub()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-55"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${ghSyncing ? 'animate-spin' : ''}`} />
+                            {ghSyncing ? 'আপডেট হচ্ছে...' : 'এখনই GitHub-এ রিয়েল-টাইম সেভ করুন'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              clearGitHubSyncSettings();
+                              setGhSettings({ repo: '', branch: 'main', token: '' });
+                              setGhStatusMsg(null);
+                              onNotify('GitHub টোকেন মুছে ফেলা হয়েছে');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-600 text-xs font-bold text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
+                          >
+                            টোকেন মুছুন
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </form>
+
+                  {ghStatusMsg && (
+                    <div
+                      className={`p-2.5 rounded-lg border text-[11px] font-semibold ${
+                        ghStatusMsg.ok
+                          ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+                          : 'bg-red-50 dark:bg-red-950/35 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+                      }`}
+                    >
+                      {ghStatusMsg.text}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-          )}
         </div>
 
         {/* Data Backup & Reset Tools */}
@@ -1991,6 +2598,304 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* ─────────────────────────────────────────────────────────── */}
+      {/* 3A. LIVE THEME / COLOR CUSTOMIZER & PWA ICON/NAME BRANDING  */}
+      {/* ─────────────────────────────────────────────────────────── */}
+      <ThemeCustomizerPanel
+        config={config}
+        isMainShop={isMainShop}
+        isOnline={isOnline}
+        onSaveTheme={async (nextTheme: ThemeConfig | undefined) => {
+          const updated: SheetConfig = { ...config, theme: nextTheme };
+          await onSaveConfig(updated);
+          if (isMainShop && isOnline && isGitHubSyncConfigured(ghSettings)) {
+            const syncRes = await pushGlobalSecurityAndConfig(updated, {
+              commitMessage: 'Update live app theme colors',
+            });
+            if (syncRes.githubSynced) {
+              onNotify('রঙ GitHub-এর মূল ফাইলে আপডেট হয়েছে — সবার ফোনে বদলে যাবে');
+            }
+          }
+        }}
+        onNotify={onNotify}
+      />
+
+      <PwaBrandPanel
+        config={config}
+        ghSettings={ghSettings}
+        isMainShop={isMainShop}
+        isOnline={isOnline}
+        onSaveBrand={async (nextBrand: PwaBrandConfig) => {
+          const updated: SheetConfig = { ...config, pwaBrand: nextBrand };
+          await onSaveConfig(updated);
+          if (isMainShop && isOnline && isGitHubSyncConfigured(ghSettings)) {
+            try {
+              await pushGlobalSecurityAndConfig(updated, {
+                commitMessage: 'Update PWA app name in store-config.json',
+              });
+              await publishPwaBrandingToGitHub(
+                ghSettings,
+                nextBrand,
+                updated.shopName,
+                updated.theme?.primary || nextBrand.iconBg || '#e11d48'
+              );
+              onNotify('অ্যাপের নাম ও লোগো সরাসরি GitHub-এর মূল ফাইলে আপডেট হয়েছে');
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : 'GitHub-এ আপডেট করা যায়নি');
+            }
+          }
+        }}
+        onNotify={onNotify}
+      />
+
+      {/* ─────────────────────────────────────────────────────────── */}
+      {/* 3B. MULTI-SHOP / SEPARATE USER PERMISSION MANAGER (ADMIN)   */}
+      {/* ─────────────────────────────────────────────────────────── */}
+      {isMasterAdmin && (
+        <div className="bg-white dark:bg-[#262626] rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs overflow-hidden">
+          <button
+            type="button"
+            aria-expanded={openMultiShop}
+            onClick={() => setOpenMultiShop((v) => !v)}
+            className="w-full p-4 sm:p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/80 dark:hover:bg-zinc-800/60 transition-colors"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 flex items-center justify-center shrink-0">
+                <UserPlus className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                  মাল্টি-শপ / অন্য দোকানের অনুমতি
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                  আপনার অনুমতি পিনে অন্য দোকানদারদের আলাদা গুগল শিটসহ স্বাধীন লিংক দিন
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-400 shrink-0">
+              <span>{openMultiShop ? 'বন্ধ করুন' : 'খুলুন'}</span>
+              <ChevronDown
+                className={`w-4 h-4 transition-transform duration-200 ${
+                  openMultiShop ? 'rotate-180' : ''
+                }`}
+              />
+            </span>
+          </button>
+
+          {openMultiShop && (
+            <div className="animate-fade-up px-4 pb-4 sm:px-6 sm:pb-6 pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-4">
+              <div className="p-3 rounded-xl bg-emerald-50/75 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-900/60 text-xs text-emerald-900 dark:text-emerald-200 leading-relaxed">
+                প্রতিটি নতুন দোকানের প্রোডাক্ট, গুগল শিট ও দর হিসাব আপনার মূল অ্যাপ (<strong>সুজন গার্মেন্টস</strong>) থেকে সম্পূর্ণ আলাদা থাকবে। দোকানদারকে <strong>অনুমতি লিংক + তার পিন</strong> দিলে সে শুধু নিজের দোকানের শিট ও দাম পরিবর্তন করতে পারবে।
+              </div>
+
+              {/* Create New Shop Form */}
+              <form
+                onSubmit={handleCreateShopProfile}
+                className="p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-900/60 border border-slate-200 dark:border-zinc-700 space-y-3"
+              >
+                <div className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                  নতুন দোকান / ইউজার প্রোফাইল তৈরি করুন
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={newShopName}
+                    onChange={(e) => setNewShopName(e.target.value)}
+                    placeholder="দোকানের নাম * (যেমন: রানা ফ্যাশন)"
+                    required
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="new-password"
+                    value={newShopPin}
+                    onChange={(e) => setNewShopPin(e.target.value)}
+                    placeholder="দোকানের অনুমতি পিন * (৪+ সংখ্যা)"
+                    required
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={newShopOwner}
+                    onChange={(e) => setNewShopOwner(e.target.value)}
+                    placeholder="মালিক ও মোবাইল (ঐচ্ছিক)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={newShopAddress}
+                    onChange={(e) => setNewShopAddress(e.target.value)}
+                    placeholder="ঠিকানা (ঐচ্ছিক)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    value={newShopMode}
+                    onChange={(e) => setNewShopMode(e.target.value as SheetMode)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-semibold text-slate-800 dark:text-white"
+                  >
+                    <option value="demo">ফাঁকা রাখুন (দোকানদার নিজে শিট বসাবে)</option>
+                    <option value="apps_script">Apps Script URL সহ শুরু করুন</option>
+                    <option value="sheet_csv">Google Sheet লিংক সহ শুরু করুন</option>
+                  </select>
+                  {newShopMode === 'apps_script' && (
+                    <input
+                      type="url"
+                      value={newShopScriptUrl}
+                      onChange={(e) => setNewShopScriptUrl(e.target.value)}
+                      placeholder="https://script.google.com/macros/s/.../exec"
+                      className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    />
+                  )}
+                  {newShopMode === 'sheet_csv' && (
+                    <input
+                      type="text"
+                      value={newShopSheetUrl}
+                      onChange={(e) => setNewShopSheetUrl(e.target.value)}
+                      placeholder="Google Sheet URL বা Sheet ID"
+                      className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-slate-900 dark:text-white"
+                    />
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-bold transition-colors"
+                >
+                  <Plus className="w-4 h-4" />
+                  নতুন দোকান তৈরি করুন
+                </button>
+              </form>
+
+              {/* Saved Shops List */}
+              <div className="space-y-2">
+                {/* Main shop pill */}
+                <div
+                  className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                    isMainShop
+                      ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800'
+                      : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                        মূল অ্যাপ (সুজন গার্মেন্টস)
+                      </span>
+                      {isMainShop && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
+                          চালু
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                      আপনার আসল গুগল শিট ও প্রোডাক্ট তালিকা
+                    </p>
+                  </div>
+                  {!isMainShop && (
+                    <button
+                      type="button"
+                      onClick={() => void onSwitchShop('main')}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-xs font-bold"
+                    >
+                      সুইচ করুন
+                    </button>
+                  )}
+                </div>
+
+                {shopProfiles.map((sp) => {
+                  const isActive = activeShopId === sp.id;
+                  const ownerCopied = copiedShopKey === `${sp.id}-owner`;
+                  const custCopied = copiedShopKey === `${sp.id}-customer`;
+
+                  return (
+                    <div
+                      key={sp.id}
+                      className={`p-3 rounded-xl border space-y-2 ${
+                        isActive
+                          ? 'bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800'
+                          : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-bold text-slate-900 dark:text-white">
+                              {sp.shopName}
+                            </span>
+                            {isActive && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                                চালু
+                              </span>
+                            )}
+                            <span className="text-[10px] text-slate-400">
+                              ({sp.createdAt})
+                            </span>
+                          </div>
+                          {(sp.shopOwner || sp.shopAddress) && (
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                              {[sp.shopOwner, sp.shopAddress].filter(Boolean).join(' · ')}
+                            </p>
+                          )}
+                          <p className="text-[10px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                            শিট:{' '}
+                            {sp.mode === 'apps_script'
+                              ? 'Apps Script সংযুক্ত'
+                              : sp.mode === 'sheet_csv'
+                                ? 'Google Sheet সংযুক্ত'
+                                : 'এখনো ফাঁকা (দোকানদার নিজে বসাবে)'}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onDeleteShopProfile(sp.id)}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400 hover:underline"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          ডিলিট
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {!isActive && (
+                          <button
+                            type="button"
+                            onClick={() => void onSwitchShop(sp.id)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-[11px] font-bold"
+                          >
+                            এই দোকানে ঢুকুন
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyShopLink(sp, 'owner')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold"
+                        >
+                          {ownerCopied ? <Check className="w-3 h-3" /> : <KeyRound className="w-3 h-3" />}
+                          {ownerCopied ? 'কপি হয়েছে' : 'অনুমতি লিংক (পিনসহ)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyShopLink(sp, 'customer')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+                        >
+                          {custCopied ? <Check className="w-3 h-3" /> : <Share2 className="w-3 h-3" />}
+                          {custCopied ? 'কপি হয়েছে' : 'কাস্টমার লিংক (শুধু দেখা)'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ─────────────────────────────────────────────────────────── */}
       {/* 4. BOTTOM SECTION: গুগল শিট লাইভ কানেকশন (Google Sheet Sync) */}
@@ -2244,16 +3149,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const exportPayload = {
-                    mode: draft.mode,
-                    sheetUrl: draft.mode === 'sheet_csv' ? draft.sheetUrl.trim() : '',
-                    sheetTabName: draft.sheetTabName.trim(),
-                    appsScriptUrl: draft.mode === 'apps_script' ? draft.appsScriptUrl.trim() : '',
-                    autoRefreshSeconds: draft.autoRefreshSeconds,
-                    shopName: draft.shopName.trim(),
-                    shopOwner: draft.shopOwner.trim(),
-                    shopAddress: draft.shopAddress.trim(),
-                  };
+                  const exportPayload = buildPublishedStoreConfigPayload(draft, true);
                   const blob = new Blob([JSON.stringify(exportPayload, null, 2)], {
                     type: 'application/json;charset=utf-8;',
                   });
@@ -2263,7 +3159,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                   a.download = 'store-config.json';
                   a.click();
                   URL.revokeObjectURL(url);
-                  onNotify('store-config.json ডাউনলোড হয়েছে');
+                  onNotify('store-config.json ডাউনলোড হয়েছে (নিরাপদ পিন হ্যাশসহ)');
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold hover:bg-emerald-50 dark:hover:bg-zinc-700 transition-colors"
               >

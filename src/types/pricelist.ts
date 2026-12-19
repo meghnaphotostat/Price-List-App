@@ -53,6 +53,43 @@ export interface EstimateLine {
 
 export type SheetMode = 'demo' | 'sheet_csv' | 'apps_script';
 
+export interface RemotePinAuth {
+  masterPinSalt?: string;
+  masterPinHash?: string;
+  twoStepEnabled?: boolean;
+  twoStepSalt?: string;
+  twoStepHash?: string;
+  updatedAt?: number;
+}
+
+export interface ThemeConfig {
+  primary?: string;
+  headerBg?: string;
+  bottomNavBg?: string;
+  pageBg?: string;
+  tableHeaderBg?: string;
+}
+
+export interface PwaBrandConfig {
+  appName?: string;
+  shortName?: string;
+  iconBg?: string;
+  icon192DataUrl?: string;
+  icon512DataUrl?: string;
+  iconMaskableDataUrl?: string;
+  appleTouchDataUrl?: string;
+}
+
+export interface RemoteAppConfig {
+  shopName?: string;
+  shopOwner?: string;
+  shopAddress?: string;
+  autoRefreshSeconds?: number;
+  updatedAt?: number;
+  pinAuth?: RemotePinAuth;
+  theme?: ThemeConfig;
+}
+
 export interface SheetConfig {
   mode: SheetMode;
   sheetUrl: string;
@@ -62,6 +99,28 @@ export interface SheetConfig {
   shopName: string;
   shopOwner: string;
   shopAddress: string;
+  shopId?: string;
+  pinSalt?: string;
+  pinHash?: string;
+  configUpdatedAt?: number;
+  pinAuth?: RemotePinAuth;
+  theme?: ThemeConfig;
+  pwaBrand?: PwaBrandConfig;
+}
+
+export interface ShopProfile {
+  id: string;
+  shopName: string;
+  shopOwner: string;
+  shopAddress: string;
+  mode: SheetMode;
+  sheetUrl: string;
+  sheetTabName: string;
+  appsScriptUrl: string;
+  autoRefreshSeconds: number;
+  pinSalt?: string;
+  pinHash?: string;
+  createdAt: string;
 }
 
 export type PriceUnitDisplay = 'both' | 'dozen' | 'piece';

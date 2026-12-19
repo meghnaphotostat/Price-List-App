@@ -93,6 +93,36 @@ const PIN_SALT = 'sg_pin_v1:';
 const EXPECTED_PIN_HASH = '314c6d9a2a23155e0fdaf7ad7d26c7a01e80d6bc02baa2c6ce3dc1ee7e6b7beb';
 const CUSTOM_MASTER_PIN_KEY = 'sujan_pricelist_master_pin_v1';
 const ACCESS_GRANTS_KEY = 'sujan_pricelist_access_grants_v1';
+const TWO_STEP_PIN_KEY = 'sujan_pricelist_2fa_pin_v1';
+const PIN_META_KEY = 'sujan_pricelist_pin_meta_v1';
+
+export interface RemotePinAuth {
+  masterPinSalt?: string;
+  masterPinHash?: string;
+  twoStepEnabled?: boolean;
+  twoStepSalt?: string;
+  twoStepHash?: string;
+  updatedAt?: number;
+}
+
+function getLocalPinUpdatedAt(): number {
+  try {
+    const raw = Number(localStorage.getItem(PIN_META_KEY) || '0');
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setLocalPinUpdatedAt(ts: number): void {
+  try {
+    if (Number.isFinite(ts) && ts > 0) {
+      localStorage.setItem(PIN_META_KEY, String(Math.round(ts)));
+    }
+  } catch {
+    // ignore
+  }
+}
 
 interface StoredSaltedPin {
   salt: string;
@@ -130,6 +160,14 @@ function normalizePinDigits(input: string): string {
     .trim()
     .replace(/[০-৯]/g, (ch) => String(bnDigits.indexOf(ch)))
     .replace(/\s+/g, '');
+}
+
+export function createSaltedPinHash(rawPin: string): { salt: string; hash: string } | null {
+  const normalized = normalizePinDigits(rawPin);
+  if (normalized.length < 4) return null;
+  const salt = generateSalt();
+  const hash = sha256Hex(`${salt}:${normalized}`);
+  return { salt, hash };
 }
 
 function loadCustomMasterPin(): StoredSaltedPin | null {
@@ -178,7 +216,14 @@ function verifyMasterPinOnly(normalizedPin: string): boolean {
   return sha256Hex(`${PIN_SALT}${normalizedPin}`) === EXPECTED_PIN_HASH;
 }
 
-export function verifyAccessPin(rawPin: string): PinVerificationResult {
+export function verifyCurrentMasterPin(rawPin: string): boolean {
+  return verifyMasterPinOnly(normalizePinDigits(rawPin));
+}
+
+export function verifyAccessPin(
+  rawPin: string,
+  shopPinAuth?: { salt: string; hash: string; label?: string } | null
+): PinVerificationResult {
   const normalized = normalizePinDigits(rawPin);
   if (!normalized) {
     return { valid: false, isMaster: false, label: '' };
@@ -186,6 +231,20 @@ export function verifyAccessPin(rawPin: string): PinVerificationResult {
 
   if (verifyMasterPinOnly(normalized)) {
     return { valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' };
+  }
+
+  // Secondary shop owner's own permission PIN (valid only inside that shop's profile)
+  if (
+    shopPinAuth &&
+    shopPinAuth.salt &&
+    shopPinAuth.hash &&
+    sha256Hex(`${shopPinAuth.salt}:${normalized}`) === shopPinAuth.hash
+  ) {
+    return {
+      valid: true,
+      isMaster: false,
+      label: shopPinAuth.label?.trim() || 'অনুমোদিত শপ অ্যাডমিন',
+    };
   }
 
   const grants = getAccessGrants();
@@ -202,6 +261,194 @@ export function verifyAdminPin(rawPin: string): boolean {
   return verifyAccessPin(rawPin).valid;
 }
 
+// ── Two-Step Verification (2nd Layer Security Code) ──
+function loadTwoStepPin(): StoredSaltedPin | null {
+  try {
+    const raw = localStorage.getItem(TWO_STEP_PIN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSaltedPin>;
+    if (parsed && typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
+      return { salt: parsed.salt, hash: parsed.hash };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function isTwoStepEnabled(): boolean {
+  return loadTwoStepPin() !== null;
+}
+
+export function verifyTwoStepCode(rawCode: string): boolean {
+  const stored = loadTwoStepPin();
+  if (!stored) return true;
+  const normalized = normalizePinDigits(rawCode);
+  if (!normalized) return false;
+  return sha256Hex(`${stored.salt}:${normalized}`) === stored.hash;
+}
+
+export function exportRemotePinAuth(): RemotePinAuth {
+  const customMaster = loadCustomMasterPin();
+  const twoStep = loadTwoStepPin();
+  const updatedAt = getLocalPinUpdatedAt();
+  const out: RemotePinAuth = {
+    twoStepEnabled: Boolean(twoStep),
+    ...(updatedAt > 0 ? { updatedAt } : {}),
+  };
+  if (customMaster) {
+    out.masterPinSalt = customMaster.salt;
+    out.masterPinHash = customMaster.hash;
+  }
+  if (twoStep) {
+    out.twoStepSalt = twoStep.salt;
+    out.twoStepHash = twoStep.hash;
+  }
+  return out;
+}
+
+export function sanitizeRemotePinAuth(raw: unknown): RemotePinAuth | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const saltOk = (v: unknown): string | undefined =>
+    typeof v === 'string' && /^[a-f0-9]{8,64}$/i.test(v.trim()) ? v.trim() : undefined;
+  const hashOk = (v: unknown): string | undefined =>
+    typeof v === 'string' && /^[a-f0-9]{64}$/i.test(v.trim()) ? v.trim() : undefined;
+
+  const masterPinSalt = saltOk(obj.masterPinSalt);
+  const masterPinHash = hashOk(obj.masterPinHash);
+  const twoStepSalt = saltOk(obj.twoStepSalt);
+  const twoStepHash = hashOk(obj.twoStepHash);
+  const twoStepEnabled = typeof obj.twoStepEnabled === 'boolean' ? obj.twoStepEnabled : undefined;
+  const updatedAt =
+    typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt > 0
+      ? Math.round(obj.updatedAt)
+      : undefined;
+
+  if (
+    !masterPinHash &&
+    twoStepEnabled === undefined &&
+    !twoStepHash &&
+    !updatedAt
+  ) {
+    return null;
+  }
+
+  return {
+    ...(masterPinSalt && masterPinHash ? { masterPinSalt, masterPinHash } : {}),
+    ...(twoStepEnabled !== undefined ? { twoStepEnabled } : {}),
+    ...(twoStepSalt && twoStepHash ? { twoStepSalt, twoStepHash } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+/**
+ * Applies remote salted PIN & 2-step security hashes if the remote timestamp
+ * is strictly newer than this device's local change (or if no local timestamp exists).
+ */
+export function applyRemotePinAuth(
+  remote: RemotePinAuth | null | undefined,
+  force = false
+): boolean {
+  if (!remote) return false;
+  const remoteTs = remote.updatedAt || 0;
+  const localTs = getLocalPinUpdatedAt();
+  if (!force && remoteTs > 0 && localTs >= remoteTs) return false;
+  if (!force && remoteTs === 0 && localTs > 0) return false;
+
+  let changed = false;
+  try {
+    if (remote.masterPinSalt && remote.masterPinHash) {
+      const existing = loadCustomMasterPin();
+      if (
+        !existing ||
+        existing.salt !== remote.masterPinSalt ||
+        existing.hash !== remote.masterPinHash
+      ) {
+        localStorage.setItem(
+          CUSTOM_MASTER_PIN_KEY,
+          JSON.stringify({ salt: remote.masterPinSalt, hash: remote.masterPinHash })
+        );
+        changed = true;
+      }
+    }
+    if (remote.twoStepEnabled === false) {
+      if (loadTwoStepPin() !== null) {
+        localStorage.removeItem(TWO_STEP_PIN_KEY);
+        changed = true;
+      }
+    } else if (remote.twoStepSalt && remote.twoStepHash) {
+      const existing2 = loadTwoStepPin();
+      if (
+        !existing2 ||
+        existing2.salt !== remote.twoStepSalt ||
+        existing2.hash !== remote.twoStepHash
+      ) {
+        localStorage.setItem(
+          TWO_STEP_PIN_KEY,
+          JSON.stringify({ salt: remote.twoStepSalt, hash: remote.twoStepHash })
+        );
+        changed = true;
+      }
+    }
+    if (remoteTs > localTs) {
+      setLocalPinUpdatedAt(remoteTs);
+    }
+  } catch {
+    return false;
+  }
+  return changed;
+}
+
+export function setTwoStepVerification(
+  masterPin: string,
+  newCode: string
+): { ok: boolean; message: string; pinAuth?: RemotePinAuth } {
+  if (!verifyMasterPinOnly(normalizePinDigits(masterPin))) {
+    return { ok: false, message: 'বর্তমান প্রধান অ্যাডমিন পিন সঠিক নয়' };
+  }
+  const hashed = createSaltedPinHash(newCode);
+  if (!hashed) {
+    return { ok: false, message: '২য় ধাপের ভেরিফিকেশন কোড কমপক্ষে ৪ অক্ষরের দিন' };
+  }
+  const updatedAt = Date.now();
+  try {
+    localStorage.setItem(TWO_STEP_PIN_KEY, JSON.stringify(hashed));
+    setLocalPinUpdatedAt(updatedAt);
+  } catch {
+    return { ok: false, message: '২য় ধাপের কোড সেভ করা যায়নি' };
+  }
+  return {
+    ok: true,
+    message: 'টু-স্টেপ ভেরিফিকেশন চালু ও আপডেট হয়েছে',
+    pinAuth: exportRemotePinAuth(),
+  };
+}
+
+export function disableTwoStepVerification(
+  masterPin: string,
+  currentCode: string
+): { ok: boolean; message: string; pinAuth?: RemotePinAuth } {
+  if (!verifyMasterPinOnly(normalizePinDigits(masterPin))) {
+    return { ok: false, message: 'বর্তমান প্রধান অ্যাডমিন পিন সঠিক নয়' };
+  }
+  if (isTwoStepEnabled() && !verifyTwoStepCode(currentCode)) {
+    return { ok: false, message: 'বর্তমান ২য় ধাপের কোড সঠিক নয়' };
+  }
+  const updatedAt = Date.now();
+  try {
+    localStorage.removeItem(TWO_STEP_PIN_KEY);
+    setLocalPinUpdatedAt(updatedAt);
+  } catch {
+    return { ok: false, message: 'বন্ধ করা যায়নি' };
+  }
+  return {
+    ok: true,
+    message: 'টু-স্টেপ ভেরিফিকেশন বন্ধ করা হয়েছে',
+    pinAuth: exportRemotePinAuth(),
+  };
+}
+
 export function hasCustomMasterPin(): boolean {
   return loadCustomMasterPin() !== null;
 }
@@ -209,7 +456,7 @@ export function hasCustomMasterPin(): boolean {
 export function changeMasterPin(
   currentPin: string,
   newPin: string
-): { ok: boolean; message: string } {
+): { ok: boolean; message: string; pinAuth?: RemotePinAuth } {
   const currNorm = normalizePinDigits(currentPin);
   const nextNorm = normalizePinDigits(newPin);
 
@@ -222,12 +469,18 @@ export function changeMasterPin(
 
   const salt = generateSalt();
   const hash = sha256Hex(`${salt}:${nextNorm}`);
+  const updatedAt = Date.now();
   try {
     localStorage.setItem(CUSTOM_MASTER_PIN_KEY, JSON.stringify({ salt, hash }));
+    setLocalPinUpdatedAt(updatedAt);
   } catch {
     return { ok: false, message: 'পিন সেভ করা যায়নি' };
   }
-  return { ok: true, message: 'নতুন অ্যাডমিন পিন সেভ হয়েছে' };
+  return {
+    ok: true,
+    message: 'নতুন অ্যাডমিন পিন সেভ হয়েছে',
+    pinAuth: exportRemotePinAuth(),
+  };
 }
 
 export function addAccessGrant(

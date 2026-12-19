@@ -19,6 +19,7 @@ import {
   SearchHistoryEntry,
   SheetConfig,
   SheetSchemaInfo,
+  ShopProfile,
 } from './types/pricelist';
 import {
   fetchGoogleSheetBundle,
@@ -35,11 +36,20 @@ import {
 } from './utils/searchEngine';
 import {
   fetchPublishedStoreConfig,
+  getShopStorageKey,
+  loadShopProfiles,
   readAutoConnectConfigFromUrl,
+  sanitizeShopId,
+  saveShopProfiles,
 } from './utils/storeConfig';
+import { applyRemotePinAuth } from './utils/pinAuth';
+import { applyThemeToDocument } from './utils/themeEngine';
+import { applyPwaBrandingToDocument } from './utils/pwaBranding';
 
 const CONFIG_KEY = 'sujan_pricelist_config_v1';
+const MAIN_CONFIG_BACKUP_KEY = 'sujan_pricelist_main_config_v1';
 const DISCONNECTED_KEY = 'sujan_pricelist_disconnected_v1';
+const SOURCE_NEEDS_SYNC_KEY = 'sujan_pricelist_source_needs_sync_v1';
 const ROWS_CACHE_KEY = 'sujan_pricelist_rows_v5';
 const ESTIMATE_KEY = 'sujan_pricelist_estimate_v1';
 const POPULAR_KEY = 'sujan_pricelist_popular_v1';
@@ -54,9 +64,9 @@ interface PendingMutation {
   originalRow?: PriceRow;
 }
 
-function loadPendingMutations(): PendingMutation[] {
+function loadPendingMutations(shopId?: string): PendingMutation[] {
   try {
-    const raw = localStorage.getItem(PENDING_SYNC_KEY);
+    const raw = localStorage.getItem(getShopStorageKey(PENDING_SYNC_KEY, shopId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -65,12 +75,13 @@ function loadPendingMutations(): PendingMutation[] {
   }
 }
 
-function savePendingMutations(items: PendingMutation[]) {
+function savePendingMutations(items: PendingMutation[], shopId?: string) {
   try {
+    const key = getShopStorageKey(PENDING_SYNC_KEY, shopId);
     if (items.length === 0) {
-      localStorage.removeItem(PENDING_SYNC_KEY);
+      localStorage.removeItem(key);
     } else {
-      localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify(items));
+      localStorage.setItem(key, JSON.stringify(items));
     }
   } catch {
     // ignore storage quota
@@ -121,28 +132,50 @@ function loadSavedConfig(): SheetConfig {
   }
 }
 
-function hasLocalSavedConfig(): boolean {
+function isSourcePendingSync(): boolean {
   try {
-    return Boolean(localStorage.getItem(CONFIG_KEY)) || isManuallyDisconnected();
+    return localStorage.getItem(SOURCE_NEEDS_SYNC_KEY) === '1';
   } catch {
     return false;
   }
 }
 
-function loadSavedRows(): PriceRow[] {
+function setSourcePendingSync(pending: boolean): void {
   try {
-    const raw = localStorage.getItem(ROWS_CACHE_KEY);
-    if (!raw) return DEFAULT_PRICE_ROWS;
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_PRICE_ROWS;
+    if (pending) localStorage.setItem(SOURCE_NEEDS_SYNC_KEY, '1');
+    else localStorage.removeItem(SOURCE_NEEDS_SYNC_KEY);
   } catch {
-    return DEFAULT_PRICE_ROWS;
+    // ignore
   }
 }
 
-function loadSavedEstimate(): EstimateLine[] {
+function isDataSourceChanged(a: SheetConfig, b: SheetConfig): boolean {
+  return (
+    a.mode !== b.mode ||
+    a.appsScriptUrl.trim() !== b.appsScriptUrl.trim() ||
+    a.sheetUrl.trim() !== b.sheetUrl.trim() ||
+    a.sheetTabName.trim() !== b.sheetTabName.trim()
+  );
+}
+
+function loadSavedRows(shopId?: string): PriceRow[] {
+  const safeId = sanitizeShopId(shopId);
   try {
-    const raw = localStorage.getItem(ESTIMATE_KEY);
+    const raw = localStorage.getItem(getShopStorageKey(ROWS_CACHE_KEY, safeId));
+    if (!raw) return safeId === 'main' ? DEFAULT_PRICE_ROWS : [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.length > 0 ? parsed : safeId === 'main' ? DEFAULT_PRICE_ROWS : [];
+    }
+    return safeId === 'main' ? DEFAULT_PRICE_ROWS : [];
+  } catch {
+    return safeId === 'main' ? DEFAULT_PRICE_ROWS : [];
+  }
+}
+
+function loadSavedEstimate(shopId?: string): EstimateLine[] {
+  try {
+    const raw = localStorage.getItem(getShopStorageKey(ESTIMATE_KEY, shopId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -151,9 +184,9 @@ function loadSavedEstimate(): EstimateLine[] {
   }
 }
 
-function loadSavedPopular(): Record<string, SearchHistoryEntry> {
+function loadSavedPopular(shopId?: string): Record<string, SearchHistoryEntry> {
   try {
-    const raw = localStorage.getItem(POPULAR_KEY);
+    const raw = localStorage.getItem(getShopStorageKey(POPULAR_KEY, shopId));
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -176,14 +209,34 @@ function loadSavedPopular(): Record<string, SearchHistoryEntry> {
   }
 }
 
+function loadMainConfigBackup(): SheetConfig {
+  try {
+    const raw = localStorage.getItem(MAIN_CONFIG_BACKUP_KEY);
+    if (!raw) return DEFAULT_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<SheetConfig>;
+    return { ...DEFAULT_CONFIG, ...parsed, shopId: 'main' };
+  } catch {
+    return DEFAULT_CONFIG;
+  }
+}
+
 export default function App() {
   const [config, setConfig] = useState<SheetConfig>(loadSavedConfig);
-  const [rows, setRows] = useState<PriceRow[]>(loadSavedRows);
+  const initialShopId = sanitizeShopId(loadSavedConfig().shopId);
+  const activeShopId = sanitizeShopId(config.shopId);
+  const isMainShop = activeShopId === 'main';
+
+  const [shopProfiles, setShopProfiles] = useState<ShopProfile[]>(loadShopProfiles);
+  const [rows, setRows] = useState<PriceRow[]>(() => loadSavedRows(initialShopId));
   const [sheetSchema, setSheetSchema] = useState<SheetSchemaInfo>(() =>
-    inferSheetSchemaFromRows(loadSavedRows())
+    inferSheetSchemaFromRows(loadSavedRows(initialShopId))
   );
-  const [estimateLines, setEstimateLines] = useState<EstimateLine[]>(loadSavedEstimate);
-  const [popularCounts, setPopularCounts] = useState<Record<string, SearchHistoryEntry>>(loadSavedPopular);
+  const [estimateLines, setEstimateLines] = useState<EstimateLine[]>(() =>
+    loadSavedEstimate(initialShopId)
+  );
+  const [popularCounts, setPopularCounts] = useState<Record<string, SearchHistoryEntry>>(() =>
+    loadSavedPopular(initialShopId)
+  );
   const lastRecordedQueryRef = useRef<string>('');
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -213,7 +266,7 @@ export default function App() {
   const [menuDrawerOpen, setMenuDrawerOpen] = useState(false);
   const [setupGuideOpen, setSetupGuideOpen] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(
-    () => loadPendingMutations().length
+    () => loadPendingMutations(initialShopId).length
   );
   const configRef = useRef<SheetConfig>(config);
   useEffect(() => {
@@ -248,29 +301,53 @@ export default function App() {
     }
   }, [darkMode]);
 
+  // Keep browser tab / mobile PWA header title in sync with current shop name
+  useEffect(() => {
+    const name = config.pwaBrand?.appName?.trim() || config.shopName.trim();
+    if (name) {
+      document.title = `${name} মূল্য তালিকা`;
+    }
+  }, [config.shopName, config.pwaBrand?.appName]);
+
+  // Apply custom live theme colors (no-op when default)
+  useEffect(() => {
+    applyThemeToDocument(config.theme, darkMode);
+  }, [config.theme, darkMode]);
+
+  // Apply custom PWA installed app title & icons (no-op when default)
+  useEffect(() => {
+    applyPwaBrandingToDocument(config.pwaBrand);
+  }, [config.pwaBrand]);
+
   useEffect(() => {
     try {
-      localStorage.setItem(ROWS_CACHE_KEY, JSON.stringify(rows));
+      localStorage.setItem(getShopStorageKey(ROWS_CACHE_KEY, activeShopId), JSON.stringify(rows));
     } catch {
       // ignore storage quota
     }
-  }, [rows]);
+  }, [rows, activeShopId]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(ESTIMATE_KEY, JSON.stringify(estimateLines));
+      localStorage.setItem(
+        getShopStorageKey(ESTIMATE_KEY, activeShopId),
+        JSON.stringify(estimateLines)
+      );
     } catch {
       // ignore
     }
-  }, [estimateLines]);
+  }, [estimateLines, activeShopId]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(POPULAR_KEY, JSON.stringify(popularCounts));
+      localStorage.setItem(
+        getShopStorageKey(POPULAR_KEY, activeShopId),
+        JSON.stringify(popularCounts)
+      );
     } catch {
       // ignore
     }
-  }, [popularCounts]);
+  }, [popularCounts, activeShopId]);
 
   const flushPendingMutations = useCallback(async (targetConfig: SheetConfig) => {
     if (
@@ -280,7 +357,8 @@ export default function App() {
     ) {
       return 0;
     }
-    const queue = loadPendingMutations();
+    const targetShopId = sanitizeShopId(targetConfig.shopId);
+    const queue = loadPendingMutations(targetShopId);
     if (queue.length === 0) return 0;
 
     const remaining: PendingMutation[] = [];
@@ -300,7 +378,7 @@ export default function App() {
         break;
       }
     }
-    savePendingMutations(remaining);
+    savePendingMutations(remaining, targetShopId);
     setPendingSyncCount(remaining.length);
     return syncedCount;
   }, []);
@@ -325,10 +403,49 @@ export default function App() {
       setIsSyncing(true);
       try {
         const uploaded = await flushPendingMutations(targetConfig);
-        const { rows: fetched, schema } = await fetchGoogleSheetBundle(targetConfig);
+        const {
+          rows: fetched,
+          schema,
+          remoteAppConfig,
+        } = await fetchGoogleSheetBundle(targetConfig);
         setRows(fetched);
         setSheetSchema(schema);
+        setSourcePendingSync(false);
         setLastError(null);
+
+        // Apply real-time global shop info & salted PIN/2-step hashes from Apps Script
+        if (remoteAppConfig && sanitizeShopId(targetConfig.shopId) === 'main') {
+          if (remoteAppConfig.pinAuth) {
+            applyRemotePinAuth(remoteAppConfig.pinAuth);
+          }
+          const remoteTs = remoteAppConfig.updatedAt || 0;
+          const localTs = targetConfig.configUpdatedAt || 0;
+          if (remoteTs > localTs) {
+            const updatedCfg: SheetConfig = {
+              ...targetConfig,
+              ...(remoteAppConfig.shopName ? { shopName: remoteAppConfig.shopName } : {}),
+              ...(remoteAppConfig.shopOwner !== undefined
+                ? { shopOwner: remoteAppConfig.shopOwner }
+                : {}),
+              ...(remoteAppConfig.shopAddress !== undefined
+                ? { shopAddress: remoteAppConfig.shopAddress }
+                : {}),
+              ...(remoteAppConfig.autoRefreshSeconds !== undefined
+                ? { autoRefreshSeconds: remoteAppConfig.autoRefreshSeconds }
+                : {}),
+              configUpdatedAt: remoteTs,
+            };
+            configRef.current = updatedCfg;
+            setConfig(updatedCfg);
+            try {
+              localStorage.setItem(CONFIG_KEY, JSON.stringify(updatedCfg));
+              localStorage.setItem(MAIN_CONFIG_BACKUP_KEY, JSON.stringify(updatedCfg));
+            } catch {
+              // ignore
+            }
+          }
+        }
+
         const nowStr = new Date().toLocaleTimeString('bn-BD', {
           hour: '2-digit',
           minute: '2-digit',
@@ -359,29 +476,112 @@ export default function App() {
     [flushPendingMutations, showToast]
   );
 
+  // Pulls published GitHub store-config.json when online so all mobile users receive
+  // real-time shop name, Apps Script URL, Master PIN hash, and 2-step updates automatically.
+  const checkPublishedGitHubConfig = useCallback(
+    async (silent = true): Promise<SheetConfig | null> => {
+      if (!navigator.onLine) return null;
+      const current = configRef.current;
+      if (sanitizeShopId(current.shopId) !== 'main') return null;
+
+      const publishedPatch = await fetchPublishedStoreConfig(DEFAULT_CONFIG);
+      if (!publishedPatch) return null;
+
+      const pubTs = publishedPatch.configUpdatedAt || 0;
+      const localTs = current.configUpdatedAt || 0;
+
+      // Always sync salted PIN / 2-step hashes if published version is newer
+      if (publishedPatch.pinAuth) {
+        applyRemotePinAuth(publishedPatch.pinAuth);
+      }
+
+      const shouldApplyConfig =
+        !localStorage.getItem(CONFIG_KEY) ||
+        (pubTs > 0 && pubTs > localTs);
+
+      if (!shouldApplyConfig) return null;
+
+      const nextCfg: SheetConfig = {
+        ...DEFAULT_CONFIG,
+        ...current,
+        ...publishedPatch,
+        shopId: 'main',
+        configUpdatedAt: pubTs || Date.now(),
+        theme: publishedPatch.theme,
+        pwaBrand: publishedPatch.pwaBrand
+          ? { ...current.pwaBrand, ...publishedPatch.pwaBrand }
+          : current.pwaBrand,
+      };
+      const sourceChanged = isDataSourceChanged(current, nextCfg);
+
+      configRef.current = nextCfg;
+      setConfig(nextCfg);
+      try {
+        localStorage.setItem(CONFIG_KEY, JSON.stringify(nextCfg));
+        localStorage.setItem(MAIN_CONFIG_BACKUP_KEY, JSON.stringify(nextCfg));
+        localStorage.removeItem(DISCONNECTED_KEY);
+      } catch {
+        // ignore
+      }
+
+      // Silently ask installed PWA service worker to pull updated manifest/icons/build
+      try {
+        navigator.serviceWorker?.getRegistration().then((reg) => {
+          void reg?.update();
+        });
+      } catch {
+        // ignore
+      }
+
+      if (sourceChanged) {
+        savePendingMutations([], 'main');
+        setPendingSyncCount(0);
+        setRows([]);
+        setSelectedMenu('ALL');
+        setSelectedSubCategory('ALL');
+        setQuery('');
+        setSourcePendingSync(true);
+        if (!silent) {
+          showToast(`নতুন কনফিগ পাওয়া গেছে — ${nextCfg.shopName} লোড হচ্ছে`);
+        }
+      }
+      return nextCfg;
+    },
+    [showToast]
+  );
+
   // Automatic sync when device regains internet connection or user returns to app online
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
-      if (configRef.current.mode !== 'demo') {
-        void syncLiveSheet(
-          configRef.current,
-          false,
-          'অনলাইন হয়েছে — গুগল শিট থেকে অটো আপডেট হয়েছে'
-        );
-      }
+      void (async () => {
+        const updatedFromGitHub = await checkPublishedGitHubConfig(false);
+        const activeCfg = updatedFromGitHub || configRef.current;
+        if (activeCfg.mode !== 'demo') {
+          const hadPendingSource = isSourcePendingSync();
+          await syncLiveSheet(
+            activeCfg,
+            false,
+            hadPendingSource
+              ? `অনলাইন হয়েছে — নতুন শিট (${activeCfg.shopName}) লোড হয়েছে`
+              : 'অনলাইন হয়েছে — গুগল শিট থেকে অটো আপডেট হয়েছে'
+          );
+        }
+      })();
     };
     const handleOffline = () => {
       setIsOnline(false);
       showToast('অফলাইন মোড — সংরক্ষিত সব ডাটা দেখা যাচ্ছে');
     };
     const handleFocusSync = () => {
-      if (
-        document.visibilityState === 'visible' &&
-        navigator.onLine &&
-        configRef.current.mode !== 'demo'
-      ) {
-        void syncLiveSheet(configRef.current, true);
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void (async () => {
+          const updatedFromGitHub = await checkPublishedGitHubConfig(true);
+          const activeCfg = updatedFromGitHub || configRef.current;
+          if (activeCfg.mode !== 'demo') {
+            await syncLiveSheet(activeCfg, true);
+          }
+        })();
       }
     };
 
@@ -393,7 +593,7 @@ export default function App() {
       window.removeEventListener('offline', handleOffline);
       document.removeEventListener('visibilitychange', handleFocusSync);
     };
-  }, [syncLiveSheet, showToast]);
+  }, [checkPublishedGitHubConfig, syncLiveSheet, showToast]);
 
   const preloadedImagesRef = useRef<Set<string>>(new Set());
 
@@ -439,35 +639,59 @@ export default function App() {
     const initStoreConfig = async () => {
       const urlPatch = readAutoConnectConfigFromUrl(DEFAULT_CONFIG);
       if (urlPatch) {
-        const merged: SheetConfig = { ...config, ...urlPatch };
-        if (!active) return;
-        setConfig(merged);
-        try {
-          localStorage.setItem(CONFIG_KEY, JSON.stringify(merged));
-        } catch {
-          // ignore
-        }
-        await syncLiveSheet(merged, false, 'লাইভ গুগল শিট স্বয়ংক্রিয়ভাবে সংযুক্ত হয়েছে');
-        return;
-      }
-
-      if (!hasLocalSavedConfig()) {
-        const publishedPatch = await fetchPublishedStoreConfig(DEFAULT_CONFIG);
-        if (publishedPatch && active) {
-          const merged: SheetConfig = { ...DEFAULT_CONFIG, ...publishedPatch };
-          setConfig(merged);
+        const incomingShopId = sanitizeShopId(urlPatch.shopId);
+        // Save main shop config backup before switching to a secondary shop link
+        if (incomingShopId !== 'main' && sanitizeShopId(config.shopId) === 'main') {
           try {
-            localStorage.setItem(CONFIG_KEY, JSON.stringify(merged));
+            localStorage.setItem(MAIN_CONFIG_BACKUP_KEY, JSON.stringify(config));
           } catch {
             // ignore
           }
-          await syncLiveSheet(merged, true);
-          return;
         }
+        const merged: SheetConfig =
+          incomingShopId !== 'main'
+            ? {
+                mode: 'demo',
+                sheetUrl: '',
+                sheetTabName: '',
+                appsScriptUrl: '',
+                autoRefreshSeconds: 15,
+                shopName: 'নতুন দোকান',
+                shopOwner: '',
+                shopAddress: '',
+                ...urlPatch,
+                shopId: incomingShopId,
+              }
+            : { ...config, ...urlPatch, shopId: 'main' };
+
+        if (!active) return;
+        setConfig(merged);
+        setRows(loadSavedRows(incomingShopId));
+        setEstimateLines(loadSavedEstimate(incomingShopId));
+        setPopularCounts(loadSavedPopular(incomingShopId));
+        setPendingSyncCount(loadPendingMutations(incomingShopId).length);
+        try {
+          localStorage.setItem(CONFIG_KEY, JSON.stringify(merged));
+          if (incomingShopId === 'main') {
+            localStorage.setItem(MAIN_CONFIG_BACKUP_KEY, JSON.stringify(merged));
+          }
+        } catch {
+          // ignore
+        }
+        if (merged.mode !== 'demo') {
+          await syncLiveSheet(merged, false, 'লাইভ গুগল শিট স্বয়ংক্রিয়ভাবে সংযুক্ত হয়েছে');
+        } else {
+          showToast(`${merged.shopName} লোড হয়েছে — সেটিংসে গিয়ে নিজের শিট যুক্ত করুন`);
+        }
+        return;
       }
 
-      if (config.mode !== 'demo') {
-        await syncLiveSheet(config, true);
+      const updatedFromGitHub = await checkPublishedGitHubConfig(true);
+      if (!active) return;
+      const activeCfg = updatedFromGitHub || configRef.current;
+
+      if (activeCfg.mode !== 'demo') {
+        await syncLiveSheet(activeCfg, !isSourcePendingSync());
       }
     };
 
@@ -726,11 +950,12 @@ export default function App() {
     const isAppsScript =
       config.mode === 'apps_script' && Boolean(config.appsScriptUrl.trim());
 
+    const targetShopId = sanitizeShopId(config.shopId);
     if (isAppsScript) {
       if (!navigator.onLine) {
-        const queue = loadPendingMutations();
+        const queue = loadPendingMutations(targetShopId);
         queue.push({ action, row, originalRow });
-        savePendingMutations(queue);
+        savePendingMutations(queue, targetShopId);
         setPendingSyncCount(queue.length);
         savedOffline = true;
       } else {
@@ -738,9 +963,9 @@ export default function App() {
           await mutateAppsScriptRow(config.appsScriptUrl, action, row, originalRow);
         } catch (err) {
           if (!navigator.onLine) {
-            const queue = loadPendingMutations();
+            const queue = loadPendingMutations(targetShopId);
             queue.push({ action, row, originalRow });
-            savePendingMutations(queue);
+            savePendingMutations(queue, targetShopId);
             setPendingSyncCount(queue.length);
             savedOffline = true;
           } else {
@@ -782,10 +1007,52 @@ export default function App() {
   };
 
   const handleSaveConfig = async (nextConfig: SheetConfig) => {
-    setConfig(nextConfig);
+    const prevConfig = configRef.current;
+    const safeShopId = sanitizeShopId(nextConfig.shopId ?? prevConfig.shopId);
+    const sourceChanged = isDataSourceChanged(prevConfig, nextConfig);
+    const normalized: SheetConfig = {
+      ...nextConfig,
+      shopId: safeShopId,
+      pinSalt: nextConfig.pinSalt ?? prevConfig.pinSalt,
+      pinHash: nextConfig.pinHash ?? prevConfig.pinHash,
+      configUpdatedAt: Date.now(),
+    };
+    configRef.current = normalized;
+    setConfig(normalized);
     try {
-      localStorage.setItem(CONFIG_KEY, JSON.stringify(nextConfig));
-      if (nextConfig.mode === 'demo' && !nextConfig.appsScriptUrl && !nextConfig.sheetUrl) {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(normalized));
+      if (safeShopId === 'main') {
+        localStorage.setItem(MAIN_CONFIG_BACKUP_KEY, JSON.stringify(normalized));
+      } else {
+        // Keep matching shop profile updated if it exists on this device
+        setShopProfiles((prev) => {
+          const exists = prev.some((p) => p.id === safeShopId);
+          if (!exists) return prev;
+          const updated = prev.map((p) =>
+            p.id === safeShopId
+              ? {
+                  ...p,
+                  shopName: normalized.shopName,
+                  shopOwner: normalized.shopOwner,
+                  shopAddress: normalized.shopAddress,
+                  mode: normalized.mode,
+                  sheetUrl: normalized.sheetUrl,
+                  sheetTabName: normalized.sheetTabName,
+                  appsScriptUrl: normalized.appsScriptUrl,
+                  autoRefreshSeconds: normalized.autoRefreshSeconds,
+                }
+              : p
+          );
+          saveShopProfiles(updated);
+          return updated;
+        });
+      }
+      if (
+        safeShopId === 'main' &&
+        normalized.mode === 'demo' &&
+        !normalized.appsScriptUrl &&
+        !normalized.sheetUrl
+      ) {
         localStorage.setItem(DISCONNECTED_KEY, '1');
       } else {
         localStorage.removeItem(DISCONNECTED_KEY);
@@ -793,7 +1060,124 @@ export default function App() {
     } catch {
       // ignore
     }
-    await syncLiveSheet(nextConfig, false);
+
+    if (sourceChanged) {
+      // Clear stale queue & filters so the old shop's data never mixes into the new shop
+      savePendingMutations([], safeShopId);
+      setPendingSyncCount(0);
+      setSelectedMenu('ALL');
+      setSelectedSubCategory('ALL');
+      setQuery('');
+      setLastError(null);
+      if (normalized.mode !== 'demo') {
+        setRows([]);
+        setSourcePendingSync(true);
+      }
+      if (!navigator.onLine && normalized.mode !== 'demo') {
+        showToast(
+          'নতুন শিট লিংক সেভ হয়েছে — অনলাইনে গেলে অটো নতুন দোকানের সব ডাটা চলে আসবে'
+        );
+        return;
+      }
+    }
+
+    await syncLiveSheet(
+      normalized,
+      false,
+      sourceChanged ? `${normalized.shopName}-এর নতুন শিট ডাটা লোড হয়েছে` : undefined
+    );
+  };
+
+  const handleSaveShopProfile = (profile: ShopProfile) => {
+    setShopProfiles((prev) => {
+      const idx = prev.findIndex((p) => p.id === profile.id);
+      const next =
+        idx >= 0 ? prev.map((p, i) => (i === idx ? profile : p)) : [profile, ...prev];
+      saveShopProfiles(next);
+      return next;
+    });
+    showToast(`${profile.shopName} প্রোফাইল সেভ হয়েছে`);
+  };
+
+  const handleDeleteShopProfile = (shopId: string) => {
+    setShopProfiles((prev) => {
+      const next = prev.filter((p) => p.id !== shopId);
+      saveShopProfiles(next);
+      return next;
+    });
+    try {
+      localStorage.removeItem(getShopStorageKey(ROWS_CACHE_KEY, shopId));
+      localStorage.removeItem(getShopStorageKey(ESTIMATE_KEY, shopId));
+      localStorage.removeItem(getShopStorageKey(POPULAR_KEY, shopId));
+      localStorage.removeItem(getShopStorageKey(PENDING_SYNC_KEY, shopId));
+    } catch {
+      // ignore
+    }
+    if (activeShopId === shopId) {
+      void handleSwitchShop('main');
+    }
+    showToast('দোকানের প্রোফাইল ডিলিট করা হয়েছে');
+  };
+
+  const handleSwitchShop = async (targetShopId: string) => {
+    const safeId = sanitizeShopId(targetShopId);
+    if (safeId === activeShopId) return;
+
+    // Backup main config whenever switching away from main
+    if (activeShopId === 'main') {
+      try {
+        localStorage.setItem(MAIN_CONFIG_BACKUP_KEY, JSON.stringify(configRef.current));
+      } catch {
+        // ignore
+      }
+    }
+
+    let nextCfg: SheetConfig;
+    if (safeId === 'main') {
+      nextCfg = loadMainConfigBackup();
+    } else {
+      const found = shopProfiles.find((p) => p.id === safeId);
+      if (!found) {
+        showToast('দোকানের প্রোফাইল পাওয়া যায়নি');
+        return;
+      }
+      nextCfg = {
+        shopId: found.id,
+        mode: found.mode,
+        sheetUrl: found.sheetUrl,
+        sheetTabName: found.sheetTabName,
+        appsScriptUrl: found.appsScriptUrl,
+        autoRefreshSeconds: found.autoRefreshSeconds,
+        shopName: found.shopName,
+        shopOwner: found.shopOwner,
+        shopAddress: found.shopAddress,
+        pinSalt: found.pinSalt,
+        pinHash: found.pinHash,
+      };
+    }
+
+    const loadedRows = loadSavedRows(safeId);
+    setConfig(nextCfg);
+    setRows(loadedRows);
+    setSheetSchema(inferSheetSchemaFromRows(loadedRows));
+    setEstimateLines(loadSavedEstimate(safeId));
+    setPopularCounts(loadSavedPopular(safeId));
+    setPendingSyncCount(loadPendingMutations(safeId).length);
+    setQuery('');
+    setSelectedMenu('ALL');
+    setSelectedSubCategory('ALL');
+    setLastError(null);
+    setLastSyncedText('');
+    try {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(nextCfg));
+    } catch {
+      // ignore
+    }
+    if (nextCfg.mode !== 'demo') {
+      await syncLiveSheet(nextCfg, false, `${nextCfg.shopName} চালু হয়েছে`);
+    } else {
+      showToast(`${nextCfg.shopName} চালু হয়েছে`);
+    }
   };
 
   const handleResetToDemo = () => {
@@ -801,15 +1185,19 @@ export default function App() {
     setConfig(nextConfig);
     try {
       localStorage.setItem(CONFIG_KEY, JSON.stringify(nextConfig));
-      localStorage.setItem(DISCONNECTED_KEY, '1');
+      if (isMainShop) localStorage.setItem(DISCONNECTED_KEY, '1');
     } catch {
       // ignore
     }
-    setRows(DEFAULT_PRICE_ROWS);
+    setRows(isMainShop ? DEFAULT_PRICE_ROWS : []);
     setSelectedMenu('ALL');
     setSelectedSubCategory('ALL');
     setLastError(null);
-    showToast('স্যাম্পল মূল্য তালিকা রিসেট হয়েছে');
+    showToast(
+      isMainShop
+        ? 'স্যাম্পল মূল্য তালিকা রিসেট হয়েছে'
+        : 'নতুন দোকানের ডাটা রিসেট হয়েছে'
+    );
   };
 
   const handleDeleteConnection = () => {
@@ -823,7 +1211,7 @@ export default function App() {
     setConfig(nextConfig);
     try {
       localStorage.setItem(CONFIG_KEY, JSON.stringify(nextConfig));
-      localStorage.setItem(DISCONNECTED_KEY, '1');
+      if (isMainShop) localStorage.setItem(DISCONNECTED_KEY, '1');
     } catch {
       // ignore
     }
@@ -832,7 +1220,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#f4f7f6] dark:bg-[#1a1a1a] text-slate-900 dark:text-zinc-100 pb-24 transition-colors">
+    <div className="sg-page-bg min-h-screen bg-[#f4f7f6] dark:bg-[#1a1a1a] text-slate-900 dark:text-zinc-100 pb-24 transition-colors">
       <Header
         shopName={config.shopName}
         isOnline={isOnline}
@@ -971,6 +1359,12 @@ export default function App() {
             sheetSchema={sheetSchema}
             unlockedLabel={unlockedRole.label || 'অ্যাডমিন'}
             isMasterAdmin={unlockedRole.isMaster}
+            isMainShop={isMainShop}
+            activeShopId={activeShopId}
+            shopProfiles={shopProfiles}
+            onSwitchShop={handleSwitchShop}
+            onSaveShopProfile={handleSaveShopProfile}
+            onDeleteShopProfile={handleDeleteShopProfile}
             onSaveConfig={handleSaveConfig}
             onVerifySheet={() => syncLiveSheet(configRef.current, true)}
             onDeleteConnection={handleDeleteConnection}
@@ -1013,6 +1407,11 @@ export default function App() {
 
       <PinLockModal
         isOpen={pinModalOpen}
+        shopPinAuth={
+          !isMainShop && config.pinSalt && config.pinHash
+            ? { salt: config.pinSalt, hash: config.pinHash, label: config.shopName }
+            : null
+        }
         onClose={() => setPinModalOpen(false)}
         onUnlock={(result) => {
           setUnlockedRole({ isMaster: result.isMaster, label: result.label });

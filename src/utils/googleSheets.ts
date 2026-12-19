@@ -1,4 +1,11 @@
-import { PriceRow, SheetConfig, SheetSchemaInfo, StockStatus } from '../types/pricelist';
+import {
+  PriceRow,
+  RemoteAppConfig,
+  SheetConfig,
+  SheetSchemaInfo,
+  StockStatus,
+} from '../types/pricelist';
+import { sanitizeRemotePinAuth } from './pinAuth';
 import { convertToEnDigit, roundMoney } from './searchEngine';
 
 /**
@@ -393,9 +400,37 @@ function assertHttpUrl(rawUrl: string, fieldLabel: string): string {
   return parsed.toString();
 }
 
+function parseRemoteAppConfig(raw: unknown): RemoteAppConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const pinAuth = sanitizeRemotePinAuth(obj.pinAuth);
+  const updatedAt =
+    typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt > 0
+      ? Math.round(obj.updatedAt)
+      : undefined;
+  const shopName = typeof obj.shopName === 'string' && obj.shopName.trim() ? obj.shopName.trim().slice(0, 80) : undefined;
+  const shopOwner = typeof obj.shopOwner === 'string' ? obj.shopOwner.trim().slice(0, 100) : undefined;
+  const shopAddress = typeof obj.shopAddress === 'string' ? obj.shopAddress.trim().slice(0, 120) : undefined;
+  const autoRefreshSeconds =
+    typeof obj.autoRefreshSeconds === 'number' && Number.isFinite(obj.autoRefreshSeconds)
+      ? Math.max(0, Math.min(3600, Math.round(obj.autoRefreshSeconds)))
+      : undefined;
+  if (!shopName && shopOwner === undefined && shopAddress === undefined && !pinAuth && !updatedAt) {
+    return null;
+  }
+  return {
+    ...(shopName ? { shopName } : {}),
+    ...(shopOwner !== undefined ? { shopOwner } : {}),
+    ...(shopAddress !== undefined ? { shopAddress } : {}),
+    ...(autoRefreshSeconds !== undefined ? { autoRefreshSeconds } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+    ...(pinAuth ? { pinAuth } : {}),
+  };
+}
+
 export async function fetchGoogleSheetBundle(
   config: SheetConfig
-): Promise<{ rows: PriceRow[]; schema: SheetSchemaInfo }> {
+): Promise<{ rows: PriceRow[]; schema: SheetSchemaInfo; remoteAppConfig?: RemoteAppConfig | null }> {
   if (config.mode === 'apps_script') {
     const scriptUrl = assertHttpUrl(config.appsScriptUrl, 'Apps Script Web App URL');
     const separator = scriptUrl.includes('?') ? '&' : '?';
@@ -422,7 +457,8 @@ export async function fetchGoogleSheetBundle(
       throw new Error('গুগল শিটে কোনো বৈধ মূল্য তালিকা পাওয়া যায়নি।');
     }
     const schema = extractSheetSchemaFromMatrix(rawList, rows);
-    return { rows, schema };
+    const remoteAppConfig = parseRemoteAppConfig(payload?.appConfig);
+    return { rows, schema, remoteAppConfig };
   }
 
   if (config.mode === 'sheet_csv') {
@@ -489,5 +525,33 @@ export async function mutateAppsScriptRow(
   const result = await res.json().catch(() => ({}));
   if (!res.ok || (result.status !== 'success' && result.status !== 'duplicate')) {
     throw new Error(result.message || 'গুগল শিটে আপডেট করা যায়নি।');
+  }
+}
+
+export async function saveRemoteAppConfigViaAppsScript(
+  appsScriptUrl: string,
+  currentPin: string,
+  appConfig: RemoteAppConfig,
+  currentTwoStepCode?: string
+): Promise<void> {
+  const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
+  const separator = url.includes('?') ? '&' : '?';
+  const res = await fetch(`${url}${separator}action=saveAppConfig&t=${Date.now()}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'saveAppConfig',
+      currentPin,
+      ...(currentTwoStepCode ? { currentTwoStepCode } : {}),
+      appConfig,
+    }),
+    cache: 'no-store',
+  });
+  const result = await res.json().catch(() => ({}));
+  if (!res.ok || result.status !== 'success') {
+    throw new Error(
+      result.message ||
+        'পুরোনো Apps Script কোড চলছে — রিয়েল-টাইম পিন সিঙ্কের জন্য নতুন Apps Script কোডটি Google Sheet-এ আপডেট করুন।'
+    );
   }
 }

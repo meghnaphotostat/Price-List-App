@@ -21,7 +21,7 @@ export const Header: React.FC<HeaderProps> = ({
   onRefresh,
 }) => {
   return (
-    <header className="no-print sticky top-0 z-40 rounded-b-[20px] sm:rounded-b-3xl bg-gradient-to-b from-rose-700 via-rose-600 to-rose-600 dark:from-[#211016] dark:via-[#2b141c] dark:to-[#211016] text-white border-b border-x border-rose-300/35 dark:border-rose-900/50 shadow-[0_8px_24px_-6px_rgba(190,18,60,0.34),inset_0_-1px_0_rgba(255,255,255,0.2)] dark:shadow-[0_10px_28px_-6px_rgba(0,0,0,0.55),inset_0_-1px_0_rgba(255,255,255,0.06)] transition-colors duration-300">
+    <header className="sg-header no-print sticky top-0 z-40 rounded-b-[20px] sm:rounded-b-3xl bg-gradient-to-b from-rose-700 via-rose-600 to-rose-600 dark:from-[#211016] dark:via-[#2b141c] dark:to-[#211016] text-white border-b border-x border-rose-300/35 dark:border-rose-900/50 shadow-[0_8px_24px_-6px_rgba(190,18,60,0.34),inset_0_-1px_0_rgba(255,255,255,0.2)] dark:shadow-[0_10px_28px_-6px_rgba(0,0,0,0.55),inset_0_-1px_0_rgba(255,255,255,0.06)] transition-colors duration-300">
       <div className="relative max-w-6xl mx-auto px-14 sm:px-20 py-2.5 sm:py-3 flex items-center justify-center min-h-[54px] sm:min-h-[60px]">
         {/* Left: Subtle Low-Opacity Reload Control */}
         <button

@@ -385,7 +385,7 @@ export const PriceTable: React.FC<PriceTableProps> = ({
               <div className="w-full">
                 <table className="w-full table-auto text-[11.5px] sm:text-[13px] border-collapse">
                   <thead>
-                    <tr className="bg-slate-100 dark:bg-zinc-900 border-b border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 text-[10.5px] sm:text-xs font-bold">
+                    <tr className="sg-table-head bg-slate-100 dark:bg-zinc-900 border-b border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 text-[10.5px] sm:text-xs font-bold">
                       {company.hasImage && (
                         <th className="py-1.5 pl-4 pr-2 text-left w-[1%] whitespace-nowrap">
                           ছবি

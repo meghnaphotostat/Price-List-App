@@ -139,3 +139,56 @@
     padding: 0 !important;
   }
 }
+
+/* Live Custom Theme Overrides — inactive when user uses Default Rose theme */
+html[data-has-page-bg="1"]:not(.dark) .sg-page-bg {
+  background-color: var(--sg-page-bg) !important;
+}
+
+html[data-has-header="1"]:not(.dark) .sg-header {
+  background-image: linear-gradient(to bottom, var(--sg-header-bg-end), var(--sg-header-bg)) !important;
+  color: var(--sg-header-text) !important;
+  border-color: rgba(255, 255, 255, 0.25) !important;
+}
+
+html[data-has-header="1"]:not(.dark) .sg-header h1,
+html[data-has-header="1"]:not(.dark) .sg-header .text-rose-100\/85,
+html[data-has-header="1"]:not(.dark) .sg-header .text-rose-100\/75 {
+  color: var(--sg-header-text) !important;
+}
+
+html[data-has-nav="1"]:not(.dark) .sg-bottom-nav {
+  background-image: linear-gradient(to top, var(--sg-nav-bg-end), var(--sg-nav-bg)) !important;
+  border-color: rgba(255, 255, 255, 0.25) !important;
+}
+
+html[data-has-nav="1"]:not(.dark) .sg-bottom-nav button:not(.sg-nav-active) {
+  color: var(--sg-nav-text) !important;
+  opacity: 0.85;
+}
+
+html[data-has-nav="1"]:not(.dark) .sg-bottom-nav .sg-nav-active {
+  color: var(--sg-nav-bg-end) !important;
+}
+
+html[data-has-primary="1"] .bg-rose-600 {
+  background-color: var(--sg-primary) !important;
+  color: var(--sg-primary-text) !important;
+}
+
+html[data-has-primary="1"] .hover\:bg-rose-700:hover {
+  background-color: var(--sg-primary-dark) !important;
+}
+
+html[data-has-primary="1"] .text-rose-600,
+html[data-has-primary="1"] .text-rose-700 {
+  color: var(--sg-primary) !important;
+}
+
+html[data-has-primary="1"] .border-rose-600 {
+  border-color: var(--sg-primary) !important;
+}
+
+html[data-has-table-head="1"]:not(.dark) .sg-table-head {
+  background-color: var(--sg-table-head-bg) !important;
+}

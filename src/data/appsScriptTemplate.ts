@@ -1,6 +1,11 @@
 export const APPS_SCRIPT_BACKEND_CODE = `/*******************************************************
- * SUJAN GARMENTS PRICE LIST - GOOGLE APPS SCRIPT
- * আপনার Products শিটের কলাম অনুযায়ী:
+ * SUJAN GARMENTS PRICE LIST - GOOGLE APPS SCRIPT (v2)
+ * ফিচার:
+ *  - লাইভ গুগল শিট ডাটা পড়া ও সরাসরি এডিট/যোগ করা
+ *  - গ্লোবাল অ্যাপের নাম, মালিক, ঠিকানা, পিন ও ২-স্টেপ কোড
+ *    রিয়েল-টাইমে সব মোবাইলে সিঙ্ক করা (শুধুমাত্র হ্যাশ সংরক্ষিত)
+ *
+ * Products শিটের কলাম অনুযায়ী:
  * A = menu (মেনু বার বাটন, যেমন: গেঞ্জি, প্যান্ট)
  * B = item_name (কোম্পানি / প্রোডাক্ট, যেমন: লন্ডন বয়, মারজান)
  * C = category (সাব-ক্যাটাগরি, যেমন: RN, RNS, রং, TAPE)
@@ -12,13 +17,72 @@ export const APPS_SCRIPT_BACKEND_CODE = `/**************************************
  * I = image (ছবি / ড্রাইভ লিংক) [ঐচ্ছিক]
  *******************************************************/
 
+var DEFAULT_PIN_SALT = "sg_pin_v1:";
+var DEFAULT_PIN_HASH = "314c6d9a2a23155e0fdaf7ad7d26c7a01e80d6bc02baa2c6ce3dc1ee7e6b7beb";
+var CONFIG_PROP_KEY = "APP_CONFIG_JSON";
+
+function sha256Hex_(input) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(input), Utilities.Charset.UTF_8);
+  var hex = "";
+  for (var i = 0; i < bytes.length; i++) {
+    var v = (bytes[i] + 256) % 256;
+    hex += (v < 16 ? "0" : "") + v.toString(16);
+  }
+  return hex;
+}
+
+function normDigits_(s) {
+  var bn = "০১২৩৪৫৬৭৮৯";
+  var str = String(s || "").trim();
+  var out = "";
+  for (var i = 0; i < str.length; i++) {
+    var ch = str.charAt(i);
+    var idx = bn.indexOf(ch);
+    out += idx >= 0 ? String(idx) : ch;
+  }
+  return out.replace(/\\s+/g, "");
+}
+
+function readAppConfig_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(CONFIG_PROP_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch (err) {
+    return null;
+  }
+}
+
+function verifyOwnerAuth_(storedCfg, currentPin, currentTwoStepCode) {
+  var pin = normDigits_(currentPin);
+  if (!pin) return { ok: false, message: "বর্তমান অ্যাডমিন পিন দিন" };
+
+  var pa = storedCfg && storedCfg.pinAuth ? storedCfg.pinAuth : null;
+  var masterOk = false;
+  if (pa && pa.masterPinSalt && pa.masterPinHash) {
+    masterOk = sha256Hex_(pa.masterPinSalt + ":" + pin) === pa.masterPinHash;
+  } else {
+    masterOk = sha256Hex_(DEFAULT_PIN_SALT + pin) === DEFAULT_PIN_HASH;
+  }
+  if (!masterOk) return { ok: false, message: "বর্তমান অ্যাডমিন পিন সঠিক নয়" };
+
+  if (pa && pa.twoStepEnabled && pa.twoStepSalt && pa.twoStepHash) {
+    var code = normDigits_(currentTwoStepCode);
+    if (!code || sha256Hex_(pa.twoStepSalt + ":" + code) !== pa.twoStepHash) {
+      return { ok: false, message: "বর্তমান ২য় ধাপের ভেরিফিকেশন কোড সঠিক নয়" };
+    }
+  }
+  return { ok: true };
+}
+
 function doGet(e) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName("Products") || ss.getSheets()[0];
   var rows = sheet.getDataRange().getValues();
+  var appConfig = readAppConfig_();
 
   if (rows.length < 2) {
-    return ContentService.createTextOutput(JSON.stringify({ lastUpdated: "", data: [] }))
+    return ContentService.createTextOutput(JSON.stringify({ lastUpdated: "", data: [], appConfig: appConfig }))
       .setMimeType(ContentService.MimeType.JSON);
   }
 
@@ -51,7 +115,8 @@ function doGet(e) {
 
   return ContentService.createTextOutput(JSON.stringify({
     lastUpdated: lastUpdated,
-    data: data
+    data: data,
+    appConfig: appConfig
   })).setMimeType(ContentService.MimeType.JSON);
 }
 
@@ -59,6 +124,30 @@ function doPost(e) {
   try {
     var payload = JSON.parse(e.postData.contents || "{}");
     var action = payload.action || "addPrice";
+
+    if (action === "saveAppConfig") {
+      var existing = readAppConfig_() || {};
+      var auth = verifyOwnerAuth_(existing, payload.currentPin, payload.currentTwoStepCode);
+      if (!auth.ok) {
+        return ContentService.createTextOutput(JSON.stringify({ status: "error", message: auth.message }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+
+      var incoming = payload.appConfig || {};
+      var nextCfg = {
+        shopName: incoming.shopName !== undefined ? String(incoming.shopName).trim() : (existing.shopName || ""),
+        shopOwner: incoming.shopOwner !== undefined ? String(incoming.shopOwner).trim() : (existing.shopOwner || ""),
+        shopAddress: incoming.shopAddress !== undefined ? String(incoming.shopAddress).trim() : (existing.shopAddress || ""),
+        autoRefreshSeconds: typeof incoming.autoRefreshSeconds === "number" ? incoming.autoRefreshSeconds : (existing.autoRefreshSeconds || 15),
+        updatedAt: Date.now(),
+        pinAuth: incoming.pinAuth ? incoming.pinAuth : (existing.pinAuth || null)
+      };
+
+      PropertiesService.getScriptProperties().setProperty(CONFIG_PROP_KEY, JSON.stringify(nextCfg));
+      return ContentService.createTextOutput(JSON.stringify({ status: "success", appConfig: nextCfg }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName("Products") || ss.getSheets()[0];
     var data = sheet.getDataRange().getValues();
