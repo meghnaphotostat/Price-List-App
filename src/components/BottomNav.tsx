@@ -140,7 +140,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     <nav
       aria-label="প্রধান নেভিগেশন"
       aria-hidden={keyboardOpen}
-      className={`sg-bottom-nav no-print fixed bottom-0 left-0 right-0 m-0 z-40 pb-[env(safe-area-inset-bottom)] rounded-t-[20px] sm:rounded-t-3xl bg-rose-700 bg-gradient-to-t from-rose-700 via-rose-600 to-rose-600 dark:bg-[#1b0c12] dark:from-[#1b0c12] dark:via-[#251118] dark:to-[#2e151e] border-t border-x border-b-0 border-rose-300/35 dark:border-rose-900/50 shadow-[0_-6px_20px_-6px_rgba(190,18,60,0.32),inset_0_1px_0_rgba(255,255,255,0.22)] dark:shadow-[0_-8px_24px_-4px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.08)] transition-all duration-150 ${
+      className={`sg-bottom-nav no-print fixed -bottom-[2px] left-0 right-0 m-0 z-40 pb-[calc(env(safe-area-inset-bottom)+2px)] rounded-t-[20px] sm:rounded-t-3xl bg-rose-700 bg-gradient-to-t from-rose-700 via-rose-600 to-rose-600 dark:bg-[#1b0c12] dark:from-[#1b0c12] dark:via-[#251118] dark:to-[#2e151e] border-t border-x-0 border-b-0 border-white/25 dark:border-rose-900/50 shadow-[0_-6px_20px_-6px_rgba(15,23,42,0.28),inset_0_1px_0_rgba(255,255,255,0.22)] dark:shadow-[0_-8px_24px_-4px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.08)] transition-all duration-200 ${
         keyboardOpen
           ? 'translate-y-full opacity-0 pointer-events-none invisible'
           : 'translate-y-0 opacity-100 visible'

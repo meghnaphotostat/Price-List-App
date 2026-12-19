@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileSpreadsheet, SearchX, WifiOff } from 'lucide-react';
+import { FileSpreadsheet, SearchX, WifiOff, X } from 'lucide-react';
 import { BottomNav } from './components/BottomNav';
 import { EntryModal } from './components/EntryModal';
 import { EstimateView } from './components/EstimateView';
@@ -297,6 +297,7 @@ export default function App() {
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const [offlineAlertDismissed, setOfflineAlertDismissed] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncedText, setLastSyncedText] = useState('');
   const [lastError, setLastError] = useState<string | null>(null);
@@ -660,6 +661,7 @@ export default function App() {
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
+      setOfflineAlertDismissed(false);
       void (async () => {
         const updatedFromGitHub = await checkPublishedGitHubConfig(false);
         const activeCfg = updatedFromGitHub || configRef.current;
@@ -677,6 +679,7 @@ export default function App() {
     };
     const handleOffline = () => {
       setIsOnline(false);
+      setOfflineAlertDismissed(false);
       setPinModalOpen(false);
       setIsSettingsUnlocked(false);
       setSessionAuth(null);
@@ -1592,6 +1595,39 @@ export default function App() {
           className="no-print animate-toast-in fixed top-16 right-3 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-semibold shadow-lg"
         >
           {toastMsg}
+        </div>
+      )}
+
+      {/* Animated Floating Sweet Alert when Offline */}
+      {!isOnline && !offlineAlertDismissed && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="no-print animate-sweet-float fixed bottom-[calc(env(safe-area-inset-bottom)+60px)] left-1/2 z-40 w-[calc(100%-24px)] max-w-sm px-3.5 py-2.5 rounded-2xl bg-slate-900/95 dark:bg-zinc-900/95 text-white border border-amber-400/40 shadow-[0_12px_28px_-8px_rgba(15,23,42,0.5)] backdrop-blur-md flex items-center justify-between gap-2.5"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="relative w-8 h-8 rounded-full bg-amber-500/20 flex items-center justify-center shrink-0">
+              <WifiOff className="w-4 h-4 text-amber-400" />
+              <span className="animate-soft-pulse absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 border-2 border-slate-900" />
+            </span>
+            <div className="min-w-0 leading-tight">
+              <div className="text-xs font-bold text-amber-300 truncate">
+                আপনি এখন অফলাইনে আছেন
+              </div>
+              <div className="text-[11px] text-slate-200 truncate">
+                সংরক্ষিত তালিকা চালু আছে
+                {pendingSyncCount > 0 ? ` · ${convertToBnDigit(pendingSyncCount)} সিঙ্ক বাকি` : ''}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOfflineAlertDismissed(true)}
+            aria-label="অফলাইন বার্তা বন্ধ করুন"
+            className="w-6 h-6 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 active:scale-90 transition-all"
+          >
+            <X className="w-3.5 h-3.5 text-slate-200" />
+          </button>
         </div>
       )}
 
