@@ -34,6 +34,8 @@ var FINGERPRINT_PROP_KEY = "APP_SETTINGS_FP";
 var GH_REPO_PROP = "GITHUB_REPO";
 var GH_BRANCH_PROP = "GITHUB_BRANCH";
 var GH_TOKEN_PROP = "GITHUB_TOKEN";
+var GH_PENDING_PUSH_PROP = "GITHUB_PENDING_PUSH";
+var TOKEN_SAVED_MARKER = "SAVED_SECURELY";
 var PRODUCTS_SHEET_NAME = "Products";
 var SETTINGS_SHEET_NAME = "AppSettings";
 
@@ -66,17 +68,211 @@ var DEFAULT_SETTINGS_ROWS = [
   ["pwaShortName", "", "ফোনের হোমস্ক্রিন শর্ট নাম (সর্বোচ্চ ১৪ অক্ষর)"],
   ["pwaIconBg", "", "অ্যাপ আইকনের ব্যাকগ্রাউন্ড রঙ (যেমন: #e11d48)"],
   ["appsScriptUrl", "", "বর্তমান Apps Script Web App URL (নতুন শিটে বদলালে সব ফোনে চলে যাবে)"],
+  ["githubRepo", "", "GitHub Repo (যেমন: username/repo-name) — এক শিটে বসালেই অটো Push চালু হবে"],
+  ["githubBranch", "main", "GitHub Branch (সাধারণত main)"],
+  ["githubToken", "", "এখানে Token পেস্ট করলেই গোপনে সেভ হয়ে ঘরটি অটো SAVED_SECURELY হবে ও GitHub-এ Push হবে!"],
   ["updatedAt", "", "স্বয়ংক্রিয় আপডেট সময় (হাতে পরিবর্তন করার দরকার নেই)"],
-  ["securityNote", "RECOVERY_HIDDEN", "রিকভারি পিন ও GitHub Token নিরাপত্তার জন্য শিটে রাখা হয় না"]
+  ["securityNote", "RECOVERY_HIDDEN", "রিকভারি পিন ও আসল GitHub Token কখনো শিটে বা GitHub-এ রাখা হয় না"]
 ];
 
 function onOpen() {
   try {
     SpreadsheetApp.getUi()
       .createMenu("সুজন গার্মেন্টস")
-      .addItem("শিট অটো রেডি / আপগ্রেড করুন (setupSheet)", "setupSheet")
+      .addItem("১. GitHub Repo ও Token সেটআপ করুন", "setupGitHubSyncFromSheet")
+      .addItem("২. এখনই GitHub-এ Push করুন", "pushSettingsToGitHubNow")
+      .addItem("৩. GitHub Sync স্ট্যাটাস দেখুন", "showGitHubSyncStatus")
+      .addSeparator()
+      .addItem("৪. শিট অটো রেডি / আপগ্রেড করুন (setupSheet)", "setupSheet")
       .addToUi();
   } catch (err) {}
+}
+
+/**
+ * GOOGLE SHEET 1-CLICK: Save GitHub Repo/Branch/Token privately inside PropertiesService
+ * (Token is NEVER written into any Sheet cell or GitHub commit) and run a test push!
+ */
+function setupGitHubSyncFromSheet() {
+  var ui = SpreadsheetApp.getUi();
+  var props = PropertiesService.getScriptProperties();
+  var currentRepo = String(props.getProperty(GH_REPO_PROP) || "").trim();
+  var currentBranch = String(props.getProperty(GH_BRANCH_PROP) || "main").trim() || "main";
+
+  var repoResp = ui.prompt(
+    "GitHub Repo সেটআপ (ধাপ ১/৩)",
+    "আপনার GitHub রিপোজিটরি লিখুন (যেমন: username/repo-name):" + (currentRepo ? "\\nবর্তমান: " + currentRepo : ""),
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (repoResp.getSelectedButton() !== ui.Button.OK) return;
+  var cleanRepo = cleanRepo_(repoResp.getResponseText() || currentRepo);
+  if (!/^[^/\\s]+\\/[^/\\s]+$/.test(cleanRepo)) {
+    ui.alert("সঠিক GitHub রিপোজিটরি নাম দিন (যেমন: username/repo-name)।");
+    return;
+  }
+
+  var branchResp = ui.prompt(
+    "GitHub Branch (ধাপ ২/৩)",
+    "ব্রাঞ্চের নাম লিখুন (ফাঁকা রাখলে " + currentBranch + " ব্যবহার হবে):",
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (branchResp.getSelectedButton() !== ui.Button.OK) return;
+  var cleanBranch = String(branchResp.getResponseText() || "").trim() || currentBranch;
+
+  var tokenResp = ui.prompt(
+    "GitHub Personal Access Token (ধাপ ৩/৩)",
+    "Fine-grained Token (Contents: Read & Write) পেস্ট করুন।\\nনিরাপত্তার জন্য এটি শিটে রাখা হয় না — শুধু গোপন Apps Script সেটিংসে সেভ হয়:",
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (tokenResp.getSelectedButton() !== ui.Button.OK) return;
+  var cleanToken = String(tokenResp.getResponseText() || "").trim();
+  if (cleanToken.length < 10) {
+    ui.alert("সঠিক GitHub Personal Access Token দিন।");
+    return;
+  }
+
+  props.setProperty(GH_REPO_PROP, cleanRepo);
+  props.setProperty(GH_BRANCH_PROP, cleanBranch);
+  props.setProperty(GH_TOKEN_PROP, cleanToken);
+
+  pushSettingsToGitHubNow();
+}
+
+/**
+ * GOOGLE SHEET 1-CLICK: Push current AppSettings (shop name, theme, brand, PIN hash & Web App URL)
+ * directly to GitHub docs/store-config.json!
+ */
+function pushSettingsToGitHubNow() {
+  var ui = null;
+  try { ui = SpreadsheetApp.getUi(); } catch (err) {}
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureSettingsSheet_(ss);
+  try {
+    var preMap = readSettingsMap_(ss);
+    absorbGitHubCellsFromSheet_(ss, preMap);
+  } catch (err) {}
+
+  var bridge = getGitHubBridgeInfo_();
+  if (!bridge.configured) {
+    var msg = "আগে AppSettings ট্যাবে githubRepo, githubBranch ও githubToken বসান (বা মেনু থেকে ১. GitHub Repo ও Token সেটআপ করুন চাপুন)।";
+    if (ui) ui.alert(msg);
+    return { ok: false, message: msg };
+  }
+
+  var nowTs = Date.now();
+  try { writeSettingsKey_(ss, "updatedAt", String(nowTs)); } catch (err) {}
+
+  var liveCfg = readAppConfig_(ss);
+  liveCfg.updatedAt = nowTs;
+  if (!isAllowedScriptUrl_(liveCfg.appsScriptUrl)) {
+    try {
+      var svcUrl = String(ScriptApp.getService().getUrl() || "").trim();
+      if (isAllowedScriptUrl_(svcUrl)) {
+        liveCfg.appsScriptUrl = svcUrl;
+        writeSettingsKey_(ss, "appsScriptUrl", svcUrl);
+      }
+    } catch (err) {}
+  }
+
+  var res = pushConfigToGitHubFromServer_(
+    liveCfg,
+    "Push AppSettings & PIN directly from Google Sheet"
+  );
+  if (res.ok) {
+    try { PropertiesService.getScriptProperties().deleteProperty(GH_PENDING_PUSH_PROP); } catch (err) {}
+    var okMsg =
+      "সফল! GitHub-এ আপডেট হয়েছে (" + bridge.repo + ")।\\n\\n" +
+      "আপডেট ফাইল: " + (res.files || []).join(", ") + "\\n" +
+      (liveCfg.appsScriptUrl ? "সক্রিয় Web App URL: " + liveCfg.appsScriptUrl + "\\n\\n" : "\\n") +
+      "৩০–৬০ সেকেন্ডের মধ্যে সবার ওয়েবসাইট ও মোবাইলে নতুন সেটিংস/পিন চালু হয়ে যাবে!";
+    if (ui) ui.alert(okMsg);
+    return res;
+  } else {
+    var failMsg = "GitHub-এ Push করা যায়নি: " + (res.message || "অজানা ত্রুটি");
+    if (ui) ui.alert(failMsg);
+    return res;
+  }
+}
+
+function showGitHubSyncStatus() {
+  var ui = SpreadsheetApp.getUi();
+  var bridge = getGitHubBridgeInfo_();
+  var svcUrl = "";
+  try { svcUrl = String(ScriptApp.getService().getUrl() || "").trim(); } catch (err) {}
+  if (bridge.configured) {
+    ui.alert(
+      "✅ GitHub Auto-Sync চালু আছে!\\n\\n" +
+      "Repo: " + bridge.repo + "\\n" +
+      "Branch: " + bridge.branch + "\\n" +
+      (svcUrl ? "Web App URL: " + svcUrl + "\\n" : "") +
+      "Token: গোপনে Apps Script-এ সুরক্ষিত (শিটে রাখা হয়নি)।"
+    );
+  } else {
+    ui.alert(
+      "⚠️ GitHub Auto-Sync এখনো চালু হয়নি।\\n\\n" +
+      "AppSettings ট্যাবে githubRepo ও githubToken পেস্ট করুন অথবা মেনু থেকে ১. GitHub Repo ও Token সেটআপ করুন চাপুন।"
+    );
+  }
+}
+
+/**
+ * SIMPLE TRIGGER: Instantly moves pasted githubToken from the Sheet cell into private
+ * PropertiesService, replaces the cell with "SAVED_SECURELY", and queues an automatic
+ * push to GitHub on the very next Web App poll (usually within 15 seconds)!
+ */
+function onEdit(e) {
+  try {
+    if (!e || !e.range) return;
+    var sheet = e.range.getSheet();
+    if (!sheet || sheet.getName() !== SETTINGS_SHEET_NAME) return;
+    var ss = sheet.getParent();
+    var sheetMap = readSettingsMap_(ss);
+    absorbGitHubCellsFromSheet_(ss, sheetMap);
+    PropertiesService.getScriptProperties().setProperty(GH_PENDING_PUSH_PROP, "1");
+  } catch (err) {}
+}
+
+/**
+ * Reads githubRepo / githubBranch / githubToken cells from AppSettings.
+ * Plaintext token is IMMEDIATELY wiped from the Sheet and stored ONLY in private PropertiesService!
+ */
+function absorbGitHubCellsFromSheet_(spreadsheet, sheetMap) {
+  var props = PropertiesService.getScriptProperties();
+  var changed = false;
+
+  if (Object.prototype.hasOwnProperty.call(sheetMap, "githubRepo")) {
+    var rawRepo = cleanRepo_(sheetMap.githubRepo || "");
+    var curRepo = String(props.getProperty(GH_REPO_PROP) || "").trim();
+    if (rawRepo && /^[^/\\s]+\\/[^/\\s]+$/.test(rawRepo) && rawRepo !== curRepo) {
+      props.setProperty(GH_REPO_PROP, rawRepo);
+      changed = true;
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(sheetMap, "githubBranch")) {
+    var rawBranch = String(sheetMap.githubBranch || "").trim();
+    var curBranch = String(props.getProperty(GH_BRANCH_PROP) || "main").trim() || "main";
+    if (rawBranch && rawBranch !== curBranch) {
+      props.setProperty(GH_BRANCH_PROP, rawBranch);
+      changed = true;
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(sheetMap, "githubToken")) {
+    var rawToken = String(sheetMap.githubToken || "").trim();
+    if (rawToken && rawToken !== TOKEN_SAVED_MARKER && rawToken.length >= 10) {
+      props.setProperty(GH_TOKEN_PROP, rawToken);
+      try {
+        writeSettingsKey_(spreadsheet, "githubToken", TOKEN_SAVED_MARKER);
+      } catch (err) {}
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    props.setProperty(GH_PENDING_PUSH_PROP, "1");
+  }
+  return changed;
 }
 
 /**
@@ -342,6 +538,10 @@ function pushConfigToGitHubFromServer_(appCfg, commitMessage) {
   var fallbackScriptUrl = "";
   try {
     fallbackScriptUrl = String(appCfg.appsScriptUrl || "").trim();
+    if (!isAllowedScriptUrl_(fallbackScriptUrl)) {
+      var autoSvcUrl = String(ScriptApp.getService().getUrl() || "").trim();
+      if (isAllowedScriptUrl_(autoSvcUrl)) fallbackScriptUrl = autoSvcUrl;
+    }
   } catch (err) {}
   var payload = {
     mode: "apps_script",
@@ -435,6 +635,10 @@ function readAppConfig_(ss) {
   var props = PropertiesService.getScriptProperties();
   var stored = readStoredPropsConfig_() || {};
   var sheetMap = readSettingsMap_(spreadsheet);
+  var ghCellsChanged = false;
+  try {
+    ghCellsChanged = absorbGitHubCellsFromSheet_(spreadsheet, sheetMap);
+  } catch (err) {}
   var sheetPin = normDigits_(sheetMap.adminPin || "");
 
   var basePinAuth = stored.pinAuth ? JSON.parse(JSON.stringify(stored.pinAuth)) : {};
@@ -517,7 +721,8 @@ function readAppConfig_(ss) {
   });
   var fp = sha256Hex_(fpInput);
   var prevFp = props.getProperty(FINGERPRINT_PROP_KEY) || "";
-  if (prevFp && prevFp !== fp) {
+  var pendingPush = props.getProperty(GH_PENDING_PUSH_PROP) === "1" || ghCellsChanged;
+  if ((prevFp && prevFp !== fp) || (pendingPush && bridgeInfo.configured)) {
     var bump = Date.now();
     result.updatedAt = bump;
     if (result.pinAuth) result.pinAuth.updatedAt = bump;
@@ -535,7 +740,10 @@ function readAppConfig_(ss) {
       props.setProperty(FINGERPRINT_PROP_KEY, fp);
       writeSettingsKey_(spreadsheet, "updatedAt", String(bump));
       if (bridgeInfo.configured) {
-        pushConfigToGitHubFromServer_(result, "Sync AppSettings edit to store-config.json");
+        var autoPushRes = pushConfigToGitHubFromServer_(result, "Sync AppSettings edit to store-config.json");
+        if (autoPushRes && autoPushRes.ok) {
+          props.deleteProperty(GH_PENDING_PUSH_PROP);
+        }
       }
     } catch (err) {}
   } else if (!prevFp) {

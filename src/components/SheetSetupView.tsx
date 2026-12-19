@@ -3128,7 +3128,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
               <div>১. নিচ থেকে <strong>Apps Script v5 কোড কপি করুন</strong> এবং শিটের <strong>Extensions → Apps Script</strong>-এ পেস্ট করে Save করুন।</div>
               <div>২. ফাংশন লিস্ট থেকে <strong>setupSheet</strong> সিলেক্ট করে <strong>Run</strong> চাপুন — এতে <strong>Products</strong> হেডার ও <strong>AppSettings</strong> (নাম, ঠিকানা, রঙ/theme, অ্যাপের নাম, Apps Script লিংক ও অ্যাডমিন পিন — রিকভারি পিন ছাড়া) অটো তৈরি ও আপগ্রেড হবে।</div>
               <div>৩. <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong> (বা নতুন শিটে New deployment → Web app → Anyone) করুন।</div>
-              <div>৪. এরপর সেটিংসে একবার GitHub Repo ও Token যুক্ত করলে যেকোনো ডিভাইস থেকে পিন, রঙ বা নাম বদলালে মূল GitHub ফাইলও অটো আপডেট হবে।</div>
+              <div>৪. এরপর <strong>AppSettings</strong> ট্যাবের <strong>githubRepo</strong>, <strong>githubBranch</strong> ও <strong>githubToken</strong> ঘরে একবার তথ্য পেস্ট করুন (টোকেন গোপনে সেভ হয়ে ঘরটি অটো <strong>SAVED_SECURELY</strong> হবে এবং GitHub-এ অটো Push চালু হবে)।</div>
             </div>
             <div className="flex flex-wrap gap-2">
               <button
