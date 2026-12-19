@@ -48,7 +48,7 @@ function renderResizedPng(
   const padding = options?.paddingRatio ? Math.round(size * options.paddingRatio) : 0;
   const target = size - padding * 2;
 
-  // Cover-fit center crop so any rectangular or square photo looks crisp & balanced
+  // Cover-fit or scaled-contain render inside the icon canvas
   const srcW = img.naturalWidth || img.width || size;
   const srcH = img.naturalHeight || img.height || size;
   const side = Math.min(srcW, srcH);
@@ -58,9 +58,9 @@ function renderResizedPng(
   if (!options?.paddingRatio) {
     ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
   } else {
-    // Draw nicely centered inside maskable safe zone (80% area)
+    // Draw nicely centered inside safe zone based on paddingRatio
     ctx.save();
-    const radius = Math.round(target * 0.18);
+    const radius = Math.round(target * 0.16);
     ctx.beginPath();
     ctx.moveTo(padding + radius, padding);
     ctx.lineTo(padding + target - radius, padding);
@@ -80,17 +80,50 @@ function renderResizedPng(
   return canvas.toDataURL('image/png');
 }
 
+function scaleToPaddingRatio(scalePercent = 100, minPadding = 0): number {
+  const clamped = Math.max(50, Math.min(100, Number(scalePercent) || 100));
+  const raw = (1 - clamped / 100) / 2;
+  return Math.max(minPadding, raw);
+}
+
+export async function generateSinglePwaIconFromFile(
+  file: File,
+  size: number,
+  bgColor = '#e11d48',
+  scalePercent = 100,
+  isMaskable = false
+): Promise<string> {
+  const img = await loadImageFromFile(file);
+  const paddingRatio = scaleToPaddingRatio(scalePercent, isMaskable ? 0.12 : 0);
+  return renderResizedPng(img, size, {
+    paddingRatio: paddingRatio > 0 ? paddingRatio : undefined,
+    bgColor: paddingRatio > 0 || isMaskable ? bgColor : bgColor,
+  });
+}
+
 export async function generatePwaIconsFromFile(
   file: File,
-  bgColor = '#e11d48'
+  bgColor = '#e11d48',
+  scalePercent = 100
 ): Promise<Pick<PwaBrandConfig, 'icon192DataUrl' | 'icon512DataUrl' | 'iconMaskableDataUrl' | 'appleTouchDataUrl' | 'iconBg'>> {
   const img = await loadImageFromFile(file);
+  const basePad = scaleToPaddingRatio(scalePercent, 0);
+  const maskPad = scaleToPaddingRatio(scalePercent, 0.12);
   return {
     iconBg: bgColor,
-    icon192DataUrl: renderResizedPng(img, 192),
-    icon512DataUrl: renderResizedPng(img, 512),
-    iconMaskableDataUrl: renderResizedPng(img, 512, { paddingRatio: 0.12, bgColor }),
-    appleTouchDataUrl: renderResizedPng(img, 180, { bgColor }),
+    icon192DataUrl: renderResizedPng(img, 192, {
+      paddingRatio: basePad > 0 ? basePad : undefined,
+      bgColor: basePad > 0 ? bgColor : undefined,
+    }),
+    icon512DataUrl: renderResizedPng(img, 512, {
+      paddingRatio: basePad > 0 ? basePad : undefined,
+      bgColor: basePad > 0 ? bgColor : undefined,
+    }),
+    iconMaskableDataUrl: renderResizedPng(img, 512, { paddingRatio: maskPad, bgColor }),
+    appleTouchDataUrl: renderResizedPng(img, 180, {
+      paddingRatio: basePad > 0 ? basePad : undefined,
+      bgColor,
+    }),
   };
 }
 

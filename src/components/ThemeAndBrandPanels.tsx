@@ -21,6 +21,7 @@ import {
   downloadDataUrl,
   downloadTextFile,
   generatePwaIconsFromFile,
+  generateSinglePwaIconFromFile,
   PWA_ICON_GUIDELINES,
 } from '../utils/pwaBranding';
 import {
@@ -371,15 +372,48 @@ export const PwaBrandPanel: React.FC<PwaBrandPanelProps> = ({
     iconMaskableDataUrl: config.pwaBrand?.iconMaskableDataUrl,
     appleTouchDataUrl: config.pwaBrand?.appleTouchDataUrl,
   });
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [logoScale, setLogoScale] = useState<number>(100);
   const [processingImg, setProcessingImg] = useState(false);
   const [publishingGh, setPublishingGh] = useState(false);
+
+  useEffect(() => {
+    setAppName(config.pwaBrand?.appName || config.shopName || '');
+    setShortName(config.pwaBrand?.shortName || (config.shopName || '').slice(0, 12));
+    setIconBg(config.pwaBrand?.iconBg || config.theme?.primary || DEFAULT_THEME_COLORS.primary);
+  }, [config.pwaBrand?.appName, config.pwaBrand?.shortName, config.pwaBrand?.iconBg, config.shopName, config.theme?.primary]);
+
+  // Re-generate previews live when user adjusts logo size or background color after uploading a file
+  useEffect(() => {
+    if (!sourceFile) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const resized = await generatePwaIconsFromFile(sourceFile, iconBg, logoScale);
+        if (!cancelled) {
+          setIcons({
+            icon192DataUrl: resized.icon192DataUrl,
+            icon512DataUrl: resized.icon512DataUrl,
+            iconMaskableDataUrl: resized.iconMaskableDataUrl,
+            appleTouchDataUrl: resized.appleTouchDataUrl,
+          });
+        }
+      } catch {
+        // ignore transient preview error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceFile, iconBg, logoScale]);
 
   const handlePickImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setProcessingImg(true);
     try {
-      const resized = await generatePwaIconsFromFile(file, iconBg);
+      setSourceFile(file);
+      const resized = await generatePwaIconsFromFile(file, iconBg, logoScale);
       setIcons({
         icon192DataUrl: resized.icon192DataUrl,
         icon512DataUrl: resized.icon512DataUrl,
@@ -389,6 +423,39 @@ export const PwaBrandPanel: React.FC<PwaBrandPanelProps> = ({
       onNotify('সব সাইজের (192, 512, Maskable, 180) আইকন অটো তৈরি হয়েছে');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'ছবি প্রসেস করা যায়নি');
+    } finally {
+      setProcessingImg(false);
+      e.target.value = '';
+    }
+  };
+
+  const handlePickSingleSlot = async (
+    fileKey: 'pwa-192x192.png' | 'pwa-512x512.png' | 'pwa-maskable-512x512.png' | 'apple-touch-icon.png',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProcessingImg(true);
+    try {
+      const slotMeta =
+        fileKey === 'pwa-192x192.png'
+          ? { size: 192, maskable: false, field: 'icon192DataUrl' as const, label: '192×192' }
+          : fileKey === 'pwa-512x512.png'
+            ? { size: 512, maskable: false, field: 'icon512DataUrl' as const, label: '512×512' }
+            : fileKey === 'pwa-maskable-512x512.png'
+              ? { size: 512, maskable: true, field: 'iconMaskableDataUrl' as const, label: 'Maskable 512×512' }
+              : { size: 180, maskable: false, field: 'appleTouchDataUrl' as const, label: 'iPhone 180×180' };
+      const dataUrl = await generateSinglePwaIconFromFile(
+        file,
+        slotMeta.size,
+        iconBg,
+        logoScale,
+        slotMeta.maskable
+      );
+      setIcons((prev) => ({ ...prev, [slotMeta.field]: dataUrl }));
+      onNotify(`${slotMeta.label} আইকন আপডেট হয়েছে`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ছবি আপলোড করা যায়নি');
     } finally {
       setProcessingImg(false);
       e.target.value = '';
@@ -559,19 +626,59 @@ export const PwaBrandPanel: React.FC<PwaBrandPanelProps> = ({
               </div>
             </div>
 
-            {/* Official Size Guidelines */}
+            {/* Live Logo Scale / Padding Control */}
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <span className="text-[11px] font-bold text-slate-700 dark:text-zinc-300">
+                লোগোর সাইজ ({logoScale}%):
+              </span>
+              <input
+                type="range"
+                min={60}
+                max={100}
+                step={2}
+                value={logoScale}
+                onChange={(e) => setLogoScale(Number(e.target.value))}
+                className="flex-1 min-w-[140px] accent-rose-600 cursor-pointer"
+              />
+              <span className="text-[10px] text-slate-500 dark:text-zinc-400">
+                ছোট করলে চারপাশে ব্যাকগ্রাউন্ড বর্ডার থাকবে
+              </span>
+            </div>
+
+            {/* Official Size Guidelines + Per-Size Direct Upload */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 text-[11px]">
-              {PWA_ICON_GUIDELINES.map((g) => (
-                <div
-                  key={g.file}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-800 border border-slate-200/80 dark:border-zinc-700"
-                >
-                  <span className="font-mono font-bold text-slate-700 dark:text-zinc-200">
-                    {g.size}
-                  </span>
-                  <span className="text-slate-500 dark:text-zinc-400 truncate">{g.purpose}</span>
-                </div>
-              ))}
+              {PWA_ICON_GUIDELINES.map((g) => {
+                const fileKey = g.file as
+                  | 'pwa-192x192.png'
+                  | 'pwa-512x512.png'
+                  | 'pwa-maskable-512x512.png'
+                  | 'apple-touch-icon.png';
+                return (
+                  <div
+                    key={g.file}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-800 border border-slate-200/80 dark:border-zinc-700"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono font-bold text-slate-700 dark:text-zinc-200">
+                        {g.size}
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
+                        {g.purpose}
+                      </div>
+                    </div>
+                    <label className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-zinc-700 dark:hover:bg-zinc-600 text-slate-800 dark:text-zinc-100 text-[10px] font-bold cursor-pointer">
+                      <Upload className="w-3 h-3" />
+                      আপলোড
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => void handlePickSingleSlot(fileKey, e)}
+                      />
+                    </label>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
