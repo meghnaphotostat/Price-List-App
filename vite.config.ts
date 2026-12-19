@@ -110,14 +110,7 @@ export default defineConfig(() => {
             },
             {
               urlPattern: /store-config\.json/i,
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'store-config-cache',
-                expiration: {
-                  maxEntries: 2,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
-                },
-              },
+              handler: 'NetworkOnly',
             },
           ],
         },

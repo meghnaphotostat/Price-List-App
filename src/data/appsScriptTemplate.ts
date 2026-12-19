@@ -19,6 +19,8 @@ export const APPS_SCRIPT_BACKEND_CODE = `/**************************************
 
 var DEFAULT_PIN_SALT = "sg_pin_v1:";
 var DEFAULT_PIN_HASH = "314c6d9a2a23155e0fdaf7ad7d26c7a01e80d6bc02baa2c6ce3dc1ee7e6b7beb";
+var RECOVERY_SALT = "sg_rec_v1:";
+var RECOVERY_HASH = "390c7772c63efb068de462cd811af5938a9e18db9977f15e10ce3e62d1f88ae4";
 var CONFIG_PROP_KEY = "APP_CONFIG_JSON";
 
 function sha256Hex_(input) {
@@ -53,9 +55,14 @@ function readAppConfig_() {
   }
 }
 
-function verifyOwnerAuth_(storedCfg, currentPin, currentTwoStepCode) {
+function verifyOwnerAuth_(storedCfg, currentPin, currentTwoStepCode, recoveryCode) {
+  var rec = normDigits_(recoveryCode);
+  if (rec && sha256Hex_(RECOVERY_SALT + rec) === RECOVERY_HASH) {
+    return { ok: true };
+  }
+
   var pin = normDigits_(currentPin);
-  if (!pin) return { ok: false, message: "বর্তমান অ্যাডমিন পিন দিন" };
+  if (!pin) return { ok: false, message: "বর্তমান অ্যাডমিন পিন বা সঠিক রিকভারি পিন দিন" };
 
   var pa = storedCfg && storedCfg.pinAuth ? storedCfg.pinAuth : null;
   var masterOk = false;
@@ -127,7 +134,7 @@ function doPost(e) {
 
     if (action === "saveAppConfig") {
       var existing = readAppConfig_() || {};
-      var auth = verifyOwnerAuth_(existing, payload.currentPin, payload.currentTwoStepCode);
+      var auth = verifyOwnerAuth_(existing, payload.currentPin, payload.currentTwoStepCode, payload.recoveryCode);
       if (!auth.ok) {
         return ContentService.createTextOutput(JSON.stringify({ status: "error", message: auth.message }))
           .setMimeType(ContentService.MimeType.JSON);

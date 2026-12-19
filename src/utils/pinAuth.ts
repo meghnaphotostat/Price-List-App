@@ -91,8 +91,9 @@ function sha256Hex(message: string): string {
 
 const PIN_SALT = 'sg_pin_v1:';
 const EXPECTED_PIN_HASH = '314c6d9a2a23155e0fdaf7ad7d26c7a01e80d6bc02baa2c6ce3dc1ee7e6b7beb';
+const RECOVERY_SALT = 'sg_rec_v1:';
+const EXPECTED_RECOVERY_HASH = '390c7772c63efb068de462cd811af5938a9e18db9977f15e10ce3e62d1f88ae4';
 const CUSTOM_MASTER_PIN_KEY = 'sujan_pricelist_master_pin_v1';
-const ACCESS_GRANTS_KEY = 'sujan_pricelist_access_grants_v1';
 const TWO_STEP_PIN_KEY = 'sujan_pricelist_2fa_pin_v1';
 const PIN_META_KEY = 'sujan_pricelist_pin_meta_v1';
 
@@ -103,6 +104,16 @@ export interface RemotePinAuth {
   twoStepSalt?: string;
   twoStepHash?: string;
   updatedAt?: number;
+}
+
+// Live in-memory authoritative PIN auth fetched directly from GitHub/Apps Script while online
+let liveAuthoritativePinAuth: RemotePinAuth | null = null;
+
+export function setLiveAuthoritativePinAuth(remote: RemotePinAuth | null): void {
+  liveAuthoritativePinAuth = remote;
+  if (remote) {
+    applyRemotePinAuth(remote, true);
+  }
 }
 
 function getLocalPinUpdatedAt(): number {
@@ -127,14 +138,6 @@ function setLocalPinUpdatedAt(ts: number): void {
 interface StoredSaltedPin {
   salt: string;
   hash: string;
-}
-
-export interface AccessGrant {
-  id: string;
-  label: string;
-  salt: string;
-  hash: string;
-  createdAt: string;
 }
 
 export interface PinVerificationResult {
@@ -171,6 +174,12 @@ export function createSaltedPinHash(rawPin: string): { salt: string; hash: strin
 }
 
 function loadCustomMasterPin(): StoredSaltedPin | null {
+  if (liveAuthoritativePinAuth?.masterPinSalt && liveAuthoritativePinAuth?.masterPinHash) {
+    return {
+      salt: liveAuthoritativePinAuth.masterPinSalt,
+      hash: liveAuthoritativePinAuth.masterPinHash,
+    };
+  }
   try {
     const raw = localStorage.getItem(CUSTOM_MASTER_PIN_KEY);
     if (!raw) return null;
@@ -181,29 +190,6 @@ function loadCustomMasterPin(): StoredSaltedPin | null {
     return null;
   } catch {
     return null;
-  }
-}
-
-export function getAccessGrants(): AccessGrant[] {
-  try {
-    const raw = localStorage.getItem(ACCESS_GRANTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (g): g is AccessGrant =>
-        Boolean(g && typeof g.id === 'string' && typeof g.label === 'string' && typeof g.salt === 'string' && typeof g.hash === 'string')
-    );
-  } catch {
-    return [];
-  }
-}
-
-function saveAccessGrants(grants: AccessGrant[]): void {
-  try {
-    localStorage.setItem(ACCESS_GRANTS_KEY, JSON.stringify(grants));
-  } catch {
-    // ignore storage quota
   }
 }
 
@@ -220,9 +206,19 @@ export function verifyCurrentMasterPin(rawPin: string): boolean {
   return verifyMasterPinOnly(normalizePinDigits(rawPin));
 }
 
+export function verifyRecoveryCode(rawCode: string): boolean {
+  const normalized = normalizePinDigits(rawCode);
+  if (!normalized) return false;
+  return sha256Hex(`${RECOVERY_SALT}${normalized}`) === EXPECTED_RECOVERY_HASH;
+}
+
+/**
+ * Single authoritative PIN check: only the one Master Admin PIN works for everyone.
+ * No extra manager pins or secondary shop bypasses.
+ */
 export function verifyAccessPin(
   rawPin: string,
-  shopPinAuth?: { salt: string; hash: string; label?: string } | null
+  _shopPinAuth?: { salt: string; hash: string; label?: string } | null
 ): PinVerificationResult {
   const normalized = normalizePinDigits(rawPin);
   if (!normalized) {
@@ -233,36 +229,24 @@ export function verifyAccessPin(
     return { valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' };
   }
 
-  // Secondary shop owner's own permission PIN (valid only inside that shop's profile)
-  if (
-    shopPinAuth &&
-    shopPinAuth.salt &&
-    shopPinAuth.hash &&
-    sha256Hex(`${shopPinAuth.salt}:${normalized}`) === shopPinAuth.hash
-  ) {
-    return {
-      valid: true,
-      isMaster: false,
-      label: shopPinAuth.label?.trim() || 'অনুমোদিত শপ অ্যাডমিন',
-    };
-  }
-
-  const grants = getAccessGrants();
-  for (const grant of grants) {
-    if (sha256Hex(`${grant.salt}:${normalized}`) === grant.hash) {
-      return { valid: true, isMaster: false, label: grant.label };
-    }
-  }
-
   return { valid: false, isMaster: false, label: '' };
 }
 
 export function verifyAdminPin(rawPin: string): boolean {
-  return verifyAccessPin(rawPin).valid;
+  return verifyMasterPinOnly(normalizePinDigits(rawPin));
 }
 
 // ── Two-Step Verification (2nd Layer Security Code) ──
 function loadTwoStepPin(): StoredSaltedPin | null {
+  if (liveAuthoritativePinAuth) {
+    if (liveAuthoritativePinAuth.twoStepEnabled === false) return null;
+    if (liveAuthoritativePinAuth.twoStepSalt && liveAuthoritativePinAuth.twoStepHash) {
+      return {
+        salt: liveAuthoritativePinAuth.twoStepSalt,
+        hash: liveAuthoritativePinAuth.twoStepHash,
+      };
+    }
+  }
   try {
     const raw = localStorage.getItem(TWO_STEP_PIN_KEY);
     if (!raw) return null;
@@ -325,12 +309,7 @@ export function sanitizeRemotePinAuth(raw: unknown): RemotePinAuth | null {
       ? Math.round(obj.updatedAt)
       : undefined;
 
-  if (
-    !masterPinHash &&
-    twoStepEnabled === undefined &&
-    !twoStepHash &&
-    !updatedAt
-  ) {
+  if (!masterPinHash && twoStepEnabled === undefined && !twoStepHash && !updatedAt) {
     return null;
   }
 
@@ -343,8 +322,7 @@ export function sanitizeRemotePinAuth(raw: unknown): RemotePinAuth | null {
 }
 
 /**
- * Applies remote salted PIN & 2-step security hashes if the remote timestamp
- * is strictly newer than this device's local change (or if no local timestamp exists).
+ * Applies remote salted PIN & 2-step security hashes when remote is authoritative/newer.
  */
 export function applyRemotePinAuth(
   remote: RemotePinAuth | null | undefined,
@@ -359,37 +337,21 @@ export function applyRemotePinAuth(
   let changed = false;
   try {
     if (remote.masterPinSalt && remote.masterPinHash) {
-      const existing = loadCustomMasterPin();
-      if (
-        !existing ||
-        existing.salt !== remote.masterPinSalt ||
-        existing.hash !== remote.masterPinHash
-      ) {
-        localStorage.setItem(
-          CUSTOM_MASTER_PIN_KEY,
-          JSON.stringify({ salt: remote.masterPinSalt, hash: remote.masterPinHash })
-        );
-        changed = true;
-      }
+      localStorage.setItem(
+        CUSTOM_MASTER_PIN_KEY,
+        JSON.stringify({ salt: remote.masterPinSalt, hash: remote.masterPinHash })
+      );
+      changed = true;
     }
     if (remote.twoStepEnabled === false) {
-      if (loadTwoStepPin() !== null) {
-        localStorage.removeItem(TWO_STEP_PIN_KEY);
-        changed = true;
-      }
+      localStorage.removeItem(TWO_STEP_PIN_KEY);
+      changed = true;
     } else if (remote.twoStepSalt && remote.twoStepHash) {
-      const existing2 = loadTwoStepPin();
-      if (
-        !existing2 ||
-        existing2.salt !== remote.twoStepSalt ||
-        existing2.hash !== remote.twoStepHash
-      ) {
-        localStorage.setItem(
-          TWO_STEP_PIN_KEY,
-          JSON.stringify({ salt: remote.twoStepSalt, hash: remote.twoStepHash })
-        );
-        changed = true;
-      }
+      localStorage.setItem(
+        TWO_STEP_PIN_KEY,
+        JSON.stringify({ salt: remote.twoStepSalt, hash: remote.twoStepHash })
+      );
+      changed = true;
     }
     if (remoteTs > localTs) {
       setLocalPinUpdatedAt(remoteTs);
@@ -415,6 +377,7 @@ export function setTwoStepVerification(
   try {
     localStorage.setItem(TWO_STEP_PIN_KEY, JSON.stringify(hashed));
     setLocalPinUpdatedAt(updatedAt);
+    liveAuthoritativePinAuth = null;
   } catch {
     return { ok: false, message: '২য় ধাপের কোড সেভ করা যায়নি' };
   }
@@ -439,6 +402,7 @@ export function disableTwoStepVerification(
   try {
     localStorage.removeItem(TWO_STEP_PIN_KEY);
     setLocalPinUpdatedAt(updatedAt);
+    liveAuthoritativePinAuth = null;
   } catch {
     return { ok: false, message: 'বন্ধ করা যায়নি' };
   }
@@ -461,7 +425,7 @@ export function changeMasterPin(
   const nextNorm = normalizePinDigits(newPin);
 
   if (!verifyMasterPinOnly(currNorm)) {
-    return { ok: false, message: 'বর্তমান অ্যাডমিন পিন সঠিক নয়' };
+    return { ok: false, message: 'বর্তমান প্রধান অ্যাডমিন পিন সঠিক নয়' };
   }
   if (nextNorm.length < 4) {
     return { ok: false, message: 'নতুন পিন কমপক্ষে ৪ অক্ষরের হতে হবে' };
@@ -473,47 +437,42 @@ export function changeMasterPin(
   try {
     localStorage.setItem(CUSTOM_MASTER_PIN_KEY, JSON.stringify({ salt, hash }));
     setLocalPinUpdatedAt(updatedAt);
+    liveAuthoritativePinAuth = null;
   } catch {
     return { ok: false, message: 'পিন সেভ করা যায়নি' };
   }
   return {
     ok: true,
-    message: 'নতুন অ্যাডমিন পিন সেভ হয়েছে',
+    message: 'নতুন প্রধান পিন সেভ হয়েছে',
     pinAuth: exportRemotePinAuth(),
   };
 }
 
-export function addAccessGrant(
-  label: string,
-  pin: string
-): { ok: boolean; message: string; grants: AccessGrant[] } {
-  const cleanLabel = label.trim();
-  const cleanPin = normalizePinDigits(pin);
-  const current = getAccessGrants();
-
-  if (!cleanLabel) {
-    return { ok: false, message: 'ব্যবহারকারীর নাম লিখুন (যেমন: ম্যানেজার)', grants: current };
+export function resetMasterPinWithRecovery(
+  recoveryCode: string,
+  newPin: string
+): { ok: boolean; message: string; pinAuth?: RemotePinAuth } {
+  if (!verifyRecoveryCode(recoveryCode)) {
+    return { ok: false, message: 'রিকভারি পিন সঠিক নয়' };
   }
-  if (cleanPin.length < 4) {
-    return { ok: false, message: 'অ্যাক্সেস পিন কমপক্ষে ৪ ডিজিট/অক্ষরের দিন', grants: current };
+  const nextNorm = normalizePinDigits(newPin);
+  if (nextNorm.length < 4) {
+    return { ok: false, message: 'নতুন পিন কমপক্ষে ৪ অক্ষরের হতে হবে' };
   }
 
   const salt = generateSalt();
-  const hash = sha256Hex(`${salt}:${cleanPin}`);
-  const nextGrant: AccessGrant = {
-    id: `ACC-${Date.now().toString(36).toUpperCase()}`,
-    label: cleanLabel,
-    salt,
-    hash,
-    createdAt: new Date().toLocaleDateString('bn-BD'),
+  const hash = sha256Hex(`${salt}:${nextNorm}`);
+  const updatedAt = Date.now();
+  try {
+    localStorage.setItem(CUSTOM_MASTER_PIN_KEY, JSON.stringify({ salt, hash }));
+    setLocalPinUpdatedAt(updatedAt);
+    liveAuthoritativePinAuth = null;
+  } catch {
+    return { ok: false, message: 'নতুন পিন সেভ করা যায়নি' };
+  }
+  return {
+    ok: true,
+    message: 'রিকভারি পিন যাচাই হয়েছে — নতুন প্রধান পিন সেভ হয়েছে',
+    pinAuth: exportRemotePinAuth(),
   };
-  const next = [...current, nextGrant];
-  saveAccessGrants(next);
-  return { ok: true, message: `${cleanLabel}-এর জন্য অ্যাক্সেস পিন তৈরি হয়েছে`, grants: next };
-}
-
-export function revokeAccessGrant(id: string): AccessGrant[] {
-  const next = getAccessGrants().filter((g) => g.id !== id);
-  saveAccessGrants(next);
-  return next;
 }

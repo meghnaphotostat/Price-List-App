@@ -1,8 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, Lock, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  ShieldAlert,
+  ShieldCheck,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import {
   isTwoStepEnabled,
   PinVerificationResult,
+  RemotePinAuth,
+  resetMasterPinWithRecovery,
   verifyAccessPin,
   verifyTwoStepCode,
 } from '../utils/pinAuth';
@@ -10,9 +22,11 @@ import { convertToBnDigit } from '../utils/searchEngine';
 
 interface PinLockModalProps {
   isOpen: boolean;
+  isOnline?: boolean;
   shopPinAuth?: { salt: string; hash: string; label?: string } | null;
   onClose: () => void;
   onUnlock: (result: PinVerificationResult) => void;
+  onRecoveryReset?: (recoveryCode: string, pinAuth: RemotePinAuth) => Promise<void>;
 }
 
 const MAX_ATTEMPTS = 5;
@@ -43,15 +57,22 @@ function writeLockState(failed: number, cooldownUntil: number): void {
 
 export const PinLockModal: React.FC<PinLockModalProps> = ({
   isOpen,
+  isOnline = true,
   shopPinAuth,
   onClose,
   onUnlock,
+  onRecoveryReset,
 }) => {
+  const [mode, setMode] = useState<'login' | 'recovery'>('login');
   const [step, setStep] = useState<1 | 2>(1);
   const [pendingResult, setPendingResult] = useState<PinVerificationResult | null>(null);
   const [twoStepRequired, setTwoStepRequired] = useState(false);
 
   const [pin, setPin] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [isResetting, setIsResetting] = useState(false);
+
   const [showPin, setShowPin] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [failedCount, setFailedCount] = useState(0);
@@ -64,10 +85,14 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
     const remainSec = Math.max(0, Math.ceil((saved.cooldownUntil - Date.now()) / 1000));
     setFailedCount(remainSec > 0 ? 0 : saved.failed);
     setCooldownLeft(remainSec);
+    setMode('login');
     setStep(1);
     setPendingResult(null);
     setTwoStepRequired(isTwoStepEnabled());
     setPin('');
+    setRecoveryCode('');
+    setNewPin('');
+    setIsResetting(false);
     setShowPin(false);
     setErrorMsg('');
     const timer = setTimeout(() => inputRef.current?.focus(), 60);
@@ -90,7 +115,8 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
 
   const registerFailure = (label: string) => {
     const nextFailed = failedCount + 1;
-    setPin('');
+    if (mode === 'login') setPin('');
+    else setRecoveryCode('');
     if (nextFailed >= MAX_ATTEMPTS) {
       const until = Date.now() + COOLDOWN_SECONDS * 1000;
       writeLockState(0, until);
@@ -107,12 +133,48 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
     inputRef.current?.focus();
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (cooldownLeft > 0) return;
+    if (!isOnline) {
+      setErrorMsg('সেটিংস শুধুমাত্র অনলাইনে খোলা যাবে — ইন্টারনেট চালু করুন');
+      return;
+    }
+    if (cooldownLeft > 0 || isResetting) return;
+
+    if (mode === 'recovery') {
+      if (!recoveryCode.trim()) {
+        setErrorMsg('রিকভারি পিন লিখুন');
+        return;
+      }
+      if (newPin.trim().length < 4) {
+        setErrorMsg('নতুন অ্যাডমিন পিন কমপক্ষে ৪ অক্ষরের হতে হবে');
+        return;
+      }
+      setIsResetting(true);
+      try {
+        const res = resetMasterPinWithRecovery(recoveryCode, newPin);
+        if (!res.ok || !res.pinAuth) {
+          registerFailure('রিকভারি পিন');
+          return;
+        }
+        writeLockState(0, 0);
+        setFailedCount(0);
+        setErrorMsg('');
+        const usedCode = recoveryCode.trim();
+        setRecoveryCode('');
+        setNewPin('');
+        if (onRecoveryReset) {
+          await onRecoveryReset(usedCode, res.pinAuth);
+        }
+        onUnlock({ valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' });
+      } finally {
+        setIsResetting(false);
+      }
+      return;
+    }
 
     if (!pin.trim()) {
-      setErrorMsg(step === 1 ? 'অনুগ্রহ করে পিন নম্বর লিখুন' : '২য় ধাপের ভেরিফিকেশন কোড লিখুন');
+      setErrorMsg(step === 1 ? 'অনুগ্রহ করে প্রধান অ্যাডমিন পিন লিখুন' : '২য় ধাপের ভেরিফিকেশন কোড লিখুন');
       return;
     }
 
@@ -137,7 +199,6 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
       return;
     }
 
-    // Step 2: verify 2nd layer security code
     if (verifyTwoStepCode(pin) && pendingResult) {
       writeLockState(0, 0);
       setFailedCount(0);
@@ -164,23 +225,33 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-              {step === 2 ? <ShieldCheck className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+              {mode === 'recovery' ? (
+                <KeyRound className="w-5 h-5" />
+              ) : step === 2 ? (
+                <ShieldCheck className="w-5 h-5" />
+              ) : (
+                <Lock className="w-5 h-5" />
+              )}
             </div>
             <div>
               <h2
                 id="pin-modal-title"
                 className="text-base font-bold text-slate-900 dark:text-white leading-tight"
               >
-                {step === 2 ? '২য় ধাপের ভেরিফিকেশন' : 'সেটিংস সুরক্ষিত আছে'}
+                {mode === 'recovery'
+                  ? 'রিকভারি দিয়ে পিন রিসেট'
+                  : step === 2
+                    ? '২য় ধাপের ভেরিফিকেশন'
+                    : 'সেটিংস সুরক্ষিত আছে'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                {step === 2
-                  ? 'অ্যাডমিন নিশ্চিত করতে ২য় নিরাপত্তা কোড দিন'
-                  : twoStepRequired
-                    ? 'টু-স্টেপ নিরাপত্তা চালু আছে · ধাপ ১/২'
-                    : shopPinAuth?.label
-                      ? `${shopPinAuth.label}-এর অনুমতি পিন দিয়ে প্রবেশ করুন`
-                      : 'শুধুমাত্র অনুমোদিত পিন দিয়ে প্রবেশ করুন'}
+                {mode === 'recovery'
+                  ? 'রিকভারি পিন যাচাই করে নতুন অ্যাডমিন পিন সেট করুন'
+                  : step === 2
+                    ? 'অ্যাডমিন নিশ্চিত করতে ২য় নিরাপত্তা কোড দিন'
+                    : twoStepRequired
+                      ? 'অনলাইন-অনলি ও টু-স্টেপ চালু আছে · ধাপ ১/২'
+                      : 'শুধুমাত্র অনলাইনে প্রধান অ্যাডমিন পিন দিয়ে খুলবে'}
               </p>
             </div>
           </div>
@@ -195,7 +266,14 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
           </button>
         </div>
 
-        {twoStepRequired && (
+        {!isOnline && (
+          <div className="mb-3.5 flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs font-semibold text-amber-800 dark:text-amber-200">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>সেটিংস শুধুমাত্র অনলাইনে কাজ করে। ইন্টারনেট চালু করে আবার চেষ্টা করুন।</span>
+          </div>
+        )}
+
+        {mode === 'login' && twoStepRequired && (
           <div className="flex items-center gap-2 mb-3.5 text-[11px] font-bold">
             <span
               className={`flex-1 py-1 px-2.5 rounded-lg text-center ${
@@ -218,42 +296,100 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3.5">
-          <div>
-            <label
-              htmlFor="admin-pin-input"
-              className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1.5"
-            >
-              {step === 2 ? '২য় ধাপের ভেরিফিকেশন কোড' : 'সিকিউরিটি পিন'}
-            </label>
-            <div className="relative">
-              <input
-                ref={inputRef}
-                id="admin-pin-input"
-                type={showPin ? 'text' : 'password'}
-                inputMode={step === 2 ? 'text' : 'numeric'}
-                autoComplete="off"
-                value={pin}
-                disabled={cooldownLeft > 0}
-                onChange={(e) => {
-                  setPin(e.target.value);
-                  if (errorMsg) setErrorMsg('');
-                }}
-                placeholder={
-                  step === 2 ? 'ভেরিফিকেশন কোড লিখুন...' : 'পিন নম্বর লিখুন...'
-                }
-                className="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm sm:text-base font-semibold tracking-wider text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 disabled:opacity-60"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPin((v) => !v)}
-                aria-label={showPin ? 'কোড লুকান' : 'কোড দেখুন'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 dark:text-zinc-400 hover:bg-slate-200/70 dark:hover:bg-zinc-700 transition-colors"
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+          {mode === 'login' ? (
+            <div>
+              <label
+                htmlFor="admin-pin-input"
+                className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1.5"
               >
-                {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
+                {step === 2 ? '২য় ধাপের ভেরিফিকেশন কোড' : 'প্রধান অ্যাডমিন পিন'}
+              </label>
+              <div className="relative">
+                <input
+                  ref={inputRef}
+                  id="admin-pin-input"
+                  type={showPin ? 'text' : 'password'}
+                  inputMode={step === 2 ? 'text' : 'numeric'}
+                  autoComplete="off"
+                  value={pin}
+                  disabled={!isOnline || cooldownLeft > 0}
+                  onChange={(e) => {
+                    setPin(e.target.value);
+                    if (errorMsg) setErrorMsg('');
+                  }}
+                  placeholder={step === 2 ? 'ভেরিফিকেশন কোড লিখুন...' : 'পিন নম্বর লিখুন...'}
+                  className="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm sm:text-base font-semibold tracking-wider text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin((v) => !v)}
+                  aria-label={showPin ? 'কোড লুকান' : 'কোড দেখুন'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 dark:text-zinc-400 hover:bg-slate-200/70 dark:hover:bg-zinc-700 transition-colors"
+                >
+                  {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="recovery-pin-input"
+                  className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1.5"
+                >
+                  রিকভারি পিন
+                </label>
+                <div className="relative">
+                  <input
+                    ref={inputRef}
+                    id="recovery-pin-input"
+                    type={showPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={recoveryCode}
+                    disabled={!isOnline || cooldownLeft > 0 || isResetting}
+                    onChange={(e) => {
+                      setRecoveryCode(e.target.value);
+                      if (errorMsg) setErrorMsg('');
+                    }}
+                    placeholder="রিকভারি পিন লিখুন..."
+                    className="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm font-semibold tracking-wider text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPin((v) => !v)}
+                    aria-label={showPin ? 'কোড লুকান' : 'কোড দেখুন'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 dark:text-zinc-400 hover:bg-slate-200/70 dark:hover:bg-zinc-700 transition-colors"
+                  >
+                    {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="recovery-new-pin-input"
+                  className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1.5"
+                >
+                  নতুন প্রধান অ্যাডমিন পিন (কমপক্ষে ৪ অক্ষর)
+                </label>
+                <input
+                  id="recovery-new-pin-input"
+                  type={showPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  autoComplete="new-password"
+                  value={newPin}
+                  disabled={!isOnline || cooldownLeft > 0 || isResetting}
+                  onChange={(e) => {
+                    setNewPin(e.target.value);
+                    if (errorMsg) setErrorMsg('');
+                  }}
+                  placeholder="নতুন পিন দিন..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-sm font-semibold tracking-wider text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 disabled:opacity-60"
+                />
+              </div>
+            </div>
+          )}
 
           {cooldownLeft > 0 && (
             <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs font-medium text-amber-700 dark:text-amber-300">
@@ -265,13 +401,27 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
           )}
 
           {errorMsg && cooldownLeft === 0 && (
-            <p className="text-xs font-semibold text-red-600 dark:text-red-400">
-              {errorMsg}
-            </p>
+            <p className="text-xs font-semibold text-red-600 dark:text-red-400">{errorMsg}</p>
           )}
 
           <div className="flex gap-2 pt-1">
-            {step === 2 ? (
+            {mode === 'recovery' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setStep(1);
+                  setRecoveryCode('');
+                  setNewPin('');
+                  setErrorMsg('');
+                  setTimeout(() => inputRef.current?.focus(), 60);
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-1 py-2.5 rounded-xl bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 text-sm font-bold hover:bg-slate-200 dark:hover:bg-zinc-700 active:scale-[0.98] transition-all"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                পিছনে
+              </button>
+            ) : step === 2 ? (
               <button
                 type="button"
                 onClick={() => {
@@ -297,16 +447,37 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
             )}
             <button
               type="submit"
-              disabled={cooldownLeft > 0}
+              disabled={!isOnline || cooldownLeft > 0 || isResetting}
               className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold active:scale-[0.98] transition-all disabled:opacity-50"
             >
-              {step === 2
-                ? 'যাচাই ও আনলক'
-                : twoStepRequired
-                  ? 'পরবর্তী ধাপ'
-                  : 'আনলক করুন'}
+              {mode === 'recovery'
+                ? isResetting
+                  ? 'রিসেট হচ্ছে...'
+                  : 'রিসেট ও আনলক'
+                : step === 2
+                  ? 'যাচাই ও আনলক'
+                  : twoStepRequired
+                    ? 'পরবর্তী ধাপ'
+                    : 'আনলক করুন'}
             </button>
           </div>
+
+          {mode === 'login' && step === 1 && (
+            <button
+              type="button"
+              disabled={!isOnline}
+              onClick={() => {
+                setMode('recovery');
+                setPin('');
+                setErrorMsg('');
+                setShowPin(false);
+                setTimeout(() => inputRef.current?.focus(), 60);
+              }}
+              className="w-full pt-1 text-center text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline disabled:opacity-50"
+            >
+              পিন ভুলে গেছেন? রিকভারি দিয়ে রিসেট করুন
+            </button>
+          )}
         </form>
       </div>
     </div>

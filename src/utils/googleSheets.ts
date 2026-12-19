@@ -532,7 +532,8 @@ export async function saveRemoteAppConfigViaAppsScript(
   appsScriptUrl: string,
   currentPin: string,
   appConfig: RemoteAppConfig,
-  currentTwoStepCode?: string
+  currentTwoStepCode?: string,
+  recoveryCode?: string
 ): Promise<void> {
   const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
   const separator = url.includes('?') ? '&' : '?';
@@ -541,8 +542,9 @@ export async function saveRemoteAppConfigViaAppsScript(
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({
       action: 'saveAppConfig',
-      currentPin,
+      ...(currentPin ? { currentPin } : {}),
       ...(currentTwoStepCode ? { currentTwoStepCode } : {}),
+      ...(recoveryCode ? { recoveryCode } : {}),
       appConfig,
     }),
     cache: 'no-store',

@@ -25,6 +25,7 @@ import {
   fetchGoogleSheetBundle,
   inferSheetSchemaFromRows,
   mutateAppsScriptRow,
+  saveRemoteAppConfigViaAppsScript,
 } from './utils/googleSheets';
 import {
   compareQualities,
@@ -42,7 +43,16 @@ import {
   sanitizeShopId,
   saveShopProfiles,
 } from './utils/storeConfig';
-import { applyRemotePinAuth } from './utils/pinAuth';
+import {
+  applyRemotePinAuth,
+  RemotePinAuth,
+  setLiveAuthoritativePinAuth,
+} from './utils/pinAuth';
+import {
+  isGitHubSyncConfigured,
+  loadGitHubSyncSettings,
+  publishStoreConfigToGitHub,
+} from './utils/githubSync';
 import { applyThemeToDocument } from './utils/themeEngine';
 import { applyPwaBrandingToDocument } from './utils/pwaBranding';
 
@@ -416,7 +426,9 @@ export default function App() {
         // Apply real-time global shop info & salted PIN/2-step hashes from Apps Script
         if (remoteAppConfig && sanitizeShopId(targetConfig.shopId) === 'main') {
           if (remoteAppConfig.pinAuth) {
-            applyRemotePinAuth(remoteAppConfig.pinAuth);
+            if (applyRemotePinAuth(remoteAppConfig.pinAuth)) {
+              setLiveAuthoritativePinAuth(remoteAppConfig.pinAuth);
+            }
           }
           const remoteTs = remoteAppConfig.updatedAt || 0;
           const localTs = targetConfig.configUpdatedAt || 0;
@@ -492,7 +504,9 @@ export default function App() {
 
       // Always sync salted PIN / 2-step hashes if published version is newer
       if (publishedPatch.pinAuth) {
-        applyRemotePinAuth(publishedPatch.pinAuth);
+        if (applyRemotePinAuth(publishedPatch.pinAuth)) {
+          setLiveAuthoritativePinAuth(publishedPatch.pinAuth);
+        }
       }
 
       const shouldApplyConfig =
@@ -571,7 +585,14 @@ export default function App() {
     };
     const handleOffline = () => {
       setIsOnline(false);
-      showToast('অফলাইন মোড — সংরক্ষিত সব ডাটা দেখা যাচ্ছে');
+      setPinModalOpen(false);
+      setIsSettingsUnlocked(false);
+      setUnlockedRole({ isMaster: false, label: '' });
+      setSetupGuideOpen(false);
+      setEntryModalOpen(false);
+      setEditingRow(null);
+      setActiveTab((prev) => (prev === 'setup' ? 'pricelist' : prev));
+      showToast('অফলাইন মোড — সেটিংস লক হয়েছে; মূল্য তালিকা ও ছবি অফলাইনে চালু আছে');
     };
     const handleFocusSync = () => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
@@ -799,11 +820,101 @@ export default function App() {
     };
   }, [isSettingsUnlocked, activeTab, lockSettingsNow]);
 
-  const openProtectedSettings = () => {
+  const openProtectedSettings = async () => {
     if (isSettingsUnlocked && activeTab === 'setup') {
       return;
     }
+    if (!navigator.onLine) {
+      showToast('সেটিংস শুধুমাত্র অনলাইনে খোলা যাবে — ইন্টারনেট চালু করুন');
+      return;
+    }
+
+    // Fetch live authoritative PIN/2FA hash from GitHub store-config.json (NetworkOnly)
+    // and live Apps Script appConfig so cached/old PINs can never open Settings.
+    const current = configRef.current;
+    let freshestPinAuth: RemotePinAuth | null = null;
+    const pickNewer = (candidate?: RemotePinAuth | null) => {
+      if (!candidate) return;
+      const candTs = candidate.updatedAt || 0;
+      const prevTs = freshestPinAuth?.updatedAt || 0;
+      if (!freshestPinAuth || candTs >= prevTs) {
+        freshestPinAuth = candidate;
+      }
+    };
+
+    try {
+      const [ghPatch, scriptRes] = await Promise.all([
+        fetchPublishedStoreConfig(DEFAULT_CONFIG),
+        current.mode === 'apps_script' && current.appsScriptUrl.trim()
+          ? fetchGoogleSheetBundle(current).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      pickNewer(ghPatch?.pinAuth);
+      pickNewer(scriptRes?.remoteAppConfig?.pinAuth);
+      if (freshestPinAuth) {
+        setLiveAuthoritativePinAuth(freshestPinAuth);
+      }
+    } catch {
+      // keep existing live authoritative auth
+    }
+
+    if (!navigator.onLine) {
+      showToast('ইন্টারনেট বিচ্ছিন্ন হয়েছে — সেটিংস শুধুমাত্র অনলাইনে খোলা যাবে');
+      return;
+    }
     setPinModalOpen(true);
+  };
+
+  const handleRecoveryPinReset = async (recoveryCode: string, pinAuth: RemotePinAuth) => {
+    const cfg = configRef.current;
+    const ghSettings = loadGitHubSyncSettings();
+    let appsScriptSynced = false;
+    let githubSynced = false;
+
+    if (navigator.onLine && cfg.mode === 'apps_script' && cfg.appsScriptUrl.trim()) {
+      try {
+        await saveRemoteAppConfigViaAppsScript(
+          cfg.appsScriptUrl,
+          '',
+          {
+            shopName: cfg.shopName.trim(),
+            shopOwner: cfg.shopOwner.trim(),
+            shopAddress: cfg.shopAddress.trim(),
+            autoRefreshSeconds: cfg.autoRefreshSeconds,
+            updatedAt: Date.now(),
+            pinAuth,
+          },
+          undefined,
+          recoveryCode
+        );
+        appsScriptSynced = true;
+      } catch {
+        // ignore if older Apps Script version deployed
+      }
+    }
+
+    if (navigator.onLine && isGitHubSyncConfigured(ghSettings)) {
+      try {
+        await publishStoreConfigToGitHub(
+          ghSettings,
+          cfg,
+          'Reset Master PIN hash via recovery code'
+        );
+        githubSynced = true;
+      } catch {
+        // ignore if token expired
+      }
+    }
+
+    if (githubSynced && appsScriptSynced) {
+      showToast('রিকভারিতে নতুন পিন GitHub ও Apps Script-এ রিয়েল-টাইম আপডেট হয়েছে');
+    } else if (githubSynced) {
+      showToast('রিকভারিতে নতুন পিন GitHub-এর মূল ফাইলে আপডেট হয়েছে');
+    } else if (appsScriptSynced) {
+      showToast('রিকভারিতে নতুন পিন Apps Script-এ আপডেট হয়েছে');
+    } else {
+      showToast('নতুন পিন সেভ হয়েছে — সব ফোনে পাঠাতে GitHub রিয়েল-টাইম সিংক চালু রাখুন');
+    }
   };
 
   const handleLockSettings = () => {
@@ -1407,14 +1518,11 @@ export default function App() {
 
       <PinLockModal
         isOpen={pinModalOpen}
-        shopPinAuth={
-          !isMainShop && config.pinSalt && config.pinHash
-            ? { salt: config.pinSalt, hash: config.pinHash, label: config.shopName }
-            : null
-        }
+        isOnline={isOnline}
         onClose={() => setPinModalOpen(false)}
+        onRecoveryReset={handleRecoveryPinReset}
         onUnlock={(result) => {
-          setUnlockedRole({ isMaster: result.isMaster, label: result.label });
+          setUnlockedRole({ isMaster: true, label: result.label || 'প্রধান অ্যাডমিন' });
           setIsSettingsUnlocked(true);
           setPinModalOpen(false);
           setActiveTab('setup');
@@ -1423,7 +1531,7 @@ export default function App() {
           } catch {
             // ignore
           }
-          showToast(`সেটিংস আনলক হয়েছে (${result.label})`);
+          showToast(`সেটিংস আনলক হয়েছে (${result.label || 'প্রধান অ্যাডমিন'})`);
         }}
       />
 
