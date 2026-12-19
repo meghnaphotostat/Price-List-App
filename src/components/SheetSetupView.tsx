@@ -66,6 +66,7 @@ import {
   isTwoStepEnabled,
   RemotePinAuth,
   resetMasterPinWithRecovery,
+  setLiveAuthoritativePinAuth,
   setTwoStepVerification,
 } from '../utils/pinAuth';
 import {
@@ -681,6 +682,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       currentPin?: string;
       currentTwoStepCode?: string;
       recoveryCode?: string;
+      newPlainPin?: string;
       pinAuth?: RemotePinAuth;
       commitMessage?: string;
     }
@@ -697,7 +699,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
       (opts?.currentPin || opts?.recoveryCode)
     ) {
       try {
-        await saveRemoteAppConfigViaAppsScript(
+        const saved = await saveRemoteAppConfigViaAppsScript(
           targetConfig.appsScriptUrl,
           opts.currentPin || '',
           {
@@ -709,8 +711,12 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
             pinAuth: opts.pinAuth ?? exportRemotePinAuth(),
           },
           opts.currentTwoStepCode,
-          opts.recoveryCode
+          opts.recoveryCode,
+          opts.newPlainPin
         );
+        if (saved?.pinAuth) {
+          setLiveAuthoritativePinAuth(saved.pinAuth);
+        }
         appsScriptSynced = true;
       } catch (err) {
         notes.push(err instanceof Error ? err.message : 'Apps Script-এ সিঙ্ক হয়নি');
@@ -735,8 +741,15 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
 
   const handleRecoveryResetInSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnline) {
+      const msg = 'পিন রিসেট শুধুমাত্র অনলাইনে করা যাবে — ইন্টারনেট চালু করুন।';
+      setRecoveryFeedback({ ok: false, text: msg });
+      onNotify(msg);
+      return;
+    }
     const recCode = recoveryCodeInput.trim();
-    const res = resetMasterPinWithRecovery(recCode, recoveryNewPinInput);
+    const plainNewPin = recoveryNewPinInput.trim();
+    const res = resetMasterPinWithRecovery(recCode, plainNewPin);
     if (!res.ok) {
       setRecoveryFeedback({ ok: false, text: res.message });
       onNotify(res.message);
@@ -747,30 +760,31 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
 
     const syncRes = await pushGlobalSecurityAndConfig(draft, {
       recoveryCode: recCode,
+      newPlainPin: plainNewPin,
       pinAuth: res.pinAuth,
       commitMessage: 'Reset Master PIN hash via recovery code',
     });
 
     if (syncRes.githubSynced && syncRes.appsScriptSynced) {
-      const msg = 'রিকভারিতে নতুন পিন GitHub ও Apps Script-এ রিয়েল-টাইম আপডেট হয়েছে।';
-      setRecoveryFeedback({ ok: true, text: msg });
-      onNotify(msg);
-    } else if (syncRes.githubSynced) {
-      const msg = 'রিকভারিতে নতুন পিন GitHub-এর মূল ফাইলে আপডেট হয়েছে (সব ফোনে কার্যকর হবে)।';
+      const msg = 'রিকভারিতে নতুন পিন Google Sheet ও GitHub-এ রিয়েল-টাইম আপডেট হয়েছে (সবার ফোনে সাথে সাথে কার্যকর)।';
       setRecoveryFeedback({ ok: true, text: msg });
       onNotify(msg);
     } else if (syncRes.appsScriptSynced) {
-      const msg = 'রিকভারিতে নতুন পিন Apps Script-এ রিয়েল-টাইম আপডেট হয়েছে।';
+      const msg = 'রিকভারিতে নতুন পিন Google Sheet-এ রিয়েল-টাইম আপডেট হয়েছে (সব ফোনে পুরোনো পিন বন্ধ হয়ে গেছে)।';
+      setRecoveryFeedback({ ok: true, text: msg });
+      onNotify(msg);
+    } else if (syncRes.githubSynced) {
+      const msg = 'রিকভারিতে নতুন পিন GitHub-এর মূল ফাইলে আপডেট হয়েছে (৩০–৬০ সেকেন্ডে সবার ফোনে চালু হবে)।';
       setRecoveryFeedback({ ok: true, text: msg });
       onNotify(msg);
     } else if (syncRes.notes.length > 0) {
-      const msg = `নতুন পিন সেভ হয়েছে। (${syncRes.notes[0]})`;
-      setRecoveryFeedback({ ok: true, text: msg });
+      const msg = `⚠️ এই ফোনে পিন বদলেছে, কিন্তু সার্ভারে সিঙ্ক হয়নি: ${syncRes.notes[0]}`;
+      setRecoveryFeedback({ ok: false, text: msg });
       onNotify(msg);
     } else {
-      const msg = 'নতুন পিন সেভ হয়েছে — GitHub-এর সব ফোনে আপডেট করতে নিচের GitHub রিয়েল-টাইম সিংক চালু করুন।';
-      setRecoveryFeedback({ ok: true, text: msg });
-      onNotify('রিকভারিতে নতুন পিন সেভ হয়েছে');
+      const msg = '⚠️ সব ফোনে রিয়েল-টাইম আপডেট করতে নতুন Apps Script (v3) কোডটি Google Sheet-এ Deploy করুন।';
+      setRecoveryFeedback({ ok: false, text: msg });
+      onNotify(msg);
     }
   };
 
@@ -832,8 +846,15 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
 
   const handleChangeMasterPin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnline) {
+      const msg = 'পিন পরিবর্তন শুধুমাত্র অনলাইনে করা যাবে — ইন্টারনেট চালু করুন।';
+      setPinFeedback({ ok: false, text: msg });
+      onNotify(msg);
+      return;
+    }
     const oldPin = currAdminPin;
-    const res = changeMasterPin(oldPin, nextAdminPin);
+    const plainNewPin = nextAdminPin.trim();
+    const res = changeMasterPin(oldPin, plainNewPin);
     if (!res.ok) {
       setPinFeedback({ ok: false, text: res.message });
       onNotify(res.message);
@@ -844,30 +865,31 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
 
     const syncRes = await pushGlobalSecurityAndConfig(draft, {
       currentPin: oldPin,
+      newPlainPin: plainNewPin,
       pinAuth: res.pinAuth,
       commitMessage: 'Update Master PIN hash in store-config.json',
     });
 
     if (syncRes.githubSynced && syncRes.appsScriptSynced) {
-      const msg = 'নতুন পিন GitHub ও Apps Script-এ রিয়েল-টাইম আপডেট হয়েছে (সব ফোনে কার্যকর)।';
+      const msg = 'নতুন পিন Google Sheet ও GitHub-এ রিয়েল-টাইম আপডেট হয়েছে (পুরোনো ফোনে পুরোনো পিন বন্ধ হয়ে গেছে)।';
+      setPinFeedback({ ok: true, text: msg });
+      onNotify(msg);
+    } else if (syncRes.appsScriptSynced) {
+      const msg = 'নতুন পিন Google Sheet-এ রিয়েল-টাইম আপডেট হয়েছে (সব ফোনে পুরোনো পিন সাথে সাথে বন্ধ হবে)।';
       setPinFeedback({ ok: true, text: msg });
       onNotify(msg);
     } else if (syncRes.githubSynced) {
       const msg = 'নতুন পিন সরাসরি GitHub-এর মূল ফাইলে আপডেট হয়েছে (৩০–৬০ সেকেন্ডে সবার ফোনে চালু হবে)।';
       setPinFeedback({ ok: true, text: msg });
       onNotify(msg);
-    } else if (syncRes.appsScriptSynced) {
-      const msg = 'নতুন পিন Apps Script-এ রিয়েল-টাইম আপডেট হয়েছে।';
-      setPinFeedback({ ok: true, text: msg });
-      onNotify(msg);
     } else if (syncRes.notes.length > 0) {
-      const msg = `নতুন পিন ফোনে সেভ হয়েছে। (${syncRes.notes[0]})`;
-      setPinFeedback({ ok: true, text: msg });
+      const msg = `⚠️ সার্ভারে পিন আপডেট হয়নি: ${syncRes.notes[0]}`;
+      setPinFeedback({ ok: false, text: msg });
       onNotify(msg);
     } else {
-      const msg = 'নতুন পিন এই ফোনে সেভ হয়েছে — GitHub-এর সবার ফোনে আপডেট করতে নিচের GitHub রিয়েল-টাইম সিংক চালু করুন।';
-      setPinFeedback({ ok: true, text: msg });
-      onNotify('নতুন পিন সেভ হয়েছে');
+      const msg = '⚠️ সব ফোনে রিয়েল-টাইম আপডেট করতে নতুন Apps Script (v3) কোডটি Google Sheet-এ আপডেট করুন।';
+      setPinFeedback({ ok: false, text: msg });
+      onNotify(msg);
     }
   };
 
@@ -879,6 +901,10 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
 
   const handleEnableOrUpdateTwoStep = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnline) {
+      onNotify('টু-স্টেপ পরিবর্তন শুধুমাত্র অনলাইনে করা যাবে — ইন্টারনেট চালু করুন।');
+      return;
+    }
     const oldPin = twoStepMasterPin;
     const oldTwoStep = twoStepCurrCode;
     const res = setTwoStepVerification(oldPin, twoStepNewCode);
@@ -900,18 +926,24 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
     if (syncRes.githubSynced || syncRes.appsScriptSynced) {
       onNotify(
         `টু-স্টেপ চালু ও ${[
+          syncRes.appsScriptSynced ? 'Google Sheet' : '',
           syncRes.githubSynced ? 'GitHub' : '',
-          syncRes.appsScriptSynced ? 'Apps Script' : '',
         ]
           .filter(Boolean)
           .join(' + ')}-এ আপডেট হয়েছে`
       );
+    } else if (syncRes.notes.length > 0) {
+      onNotify(`⚠️ সার্ভারে সিঙ্ক হয়নি: ${syncRes.notes[0]}`);
     } else {
       onNotify(res.message);
     }
   };
 
   const handleDisableTwoStep = async () => {
+    if (!isOnline) {
+      onNotify('টু-স্টেপ বন্ধ শুধুমাত্র অনলাইনে করা যাবে — ইন্টারনেট চালু করুন।');
+      return;
+    }
     const oldPin = twoStepMasterPin;
     const oldTwoStep = twoStepCurrCode;
     const res = disableTwoStepVerification(oldPin, oldTwoStep);
@@ -2721,6 +2753,12 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                 className="w-full px-3 py-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-slate-900 dark:text-white"
               />
             </div>
+            <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900 text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed space-y-1">
+              <div className="font-bold">নতুন Google Sheet ১-ক্লিকে অটো রেডি করুন (Apps Script v3):</div>
+              <div>১. নিচ থেকে <strong>Apps Script কোড কপি করুন</strong> এবং নতুন শিটের <strong>Extensions → Apps Script</strong>-এ পেস্ট করে Save করুন।</div>
+              <div>২. উপরের ফাংশন লিস্ট থেকে <strong>setupSheet</strong> সিলেক্ট করে <strong>Run</strong> চাপুন — এতে <strong>Products</strong> হেডার ও <strong>AppSettings</strong> (অ্যাডমিন পিনসহ, রিকভারি পিন ছাড়া) অটো তৈরি হবে।</div>
+              <div>৩. <strong>Deploy → New deployment → Web app (Anyone)</strong> দিয়ে প্রাপ্ত URL উপরে বসান।</div>
+            </div>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -2728,7 +2766,7 @@ export const SheetSetupView: React.FC<SheetSetupViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 dark:bg-zinc-700 text-white text-xs font-semibold"
               >
                 {copiedScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedScript ? 'Apps Script কোড কপি হয়েছে' : 'Apps Script কোড কপি করুন'}
+                {copiedScript ? 'Apps Script v3 কোড কপি হয়েছে' : 'Apps Script v3 কোড কপি করুন'}
               </button>
               <button
                 type="button"

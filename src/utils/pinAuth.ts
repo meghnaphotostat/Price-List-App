@@ -353,7 +353,9 @@ export function applyRemotePinAuth(
       );
       changed = true;
     }
-    if (remoteTs > localTs) {
+    if (force && remoteTs > 0) {
+      setLocalPinUpdatedAt(remoteTs);
+    } else if (remoteTs > localTs) {
       setLocalPinUpdatedAt(remoteTs);
     }
   } catch {

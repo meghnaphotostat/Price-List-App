@@ -4,7 +4,9 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   Lock,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   WifiOff,
@@ -20,13 +22,32 @@ import {
 } from '../utils/pinAuth';
 import { convertToBnDigit } from '../utils/searchEngine';
 
+export interface ServerPinCheckResult {
+  supported: boolean;
+  valid: boolean;
+  twoStepRequired?: boolean;
+  message?: string;
+}
+
 interface PinLockModalProps {
   isOpen: boolean;
   isOnline?: boolean;
+  isCheckingOnline?: boolean;
+  onlineError?: string | null;
   shopPinAuth?: { salt: string; hash: string; label?: string } | null;
   onClose: () => void;
+  onRetryOnlineCheck?: () => void;
+  onVerifyServerPin?: (
+    pin: string,
+    twoStepCode?: string,
+    checkTwoStep?: boolean
+  ) => Promise<ServerPinCheckResult>;
   onUnlock: (result: PinVerificationResult) => void;
-  onRecoveryReset?: (recoveryCode: string, pinAuth: RemotePinAuth) => Promise<void>;
+  onRecoveryReset?: (
+    recoveryCode: string,
+    newPlainPin: string,
+    pinAuth: RemotePinAuth
+  ) => Promise<void>;
 }
 
 const MAX_ATTEMPTS = 5;
@@ -58,20 +79,25 @@ function writeLockState(failed: number, cooldownUntil: number): void {
 export const PinLockModal: React.FC<PinLockModalProps> = ({
   isOpen,
   isOnline = true,
+  isCheckingOnline = false,
+  onlineError = null,
   shopPinAuth,
   onClose,
+  onRetryOnlineCheck,
+  onVerifyServerPin,
   onUnlock,
   onRecoveryReset,
 }) => {
   const [mode, setMode] = useState<'login' | 'recovery'>('login');
   const [step, setStep] = useState<1 | 2>(1);
+  const [pendingPin, setPendingPin] = useState<string>('');
   const [pendingResult, setPendingResult] = useState<PinVerificationResult | null>(null);
   const [twoStepRequired, setTwoStepRequired] = useState(false);
 
   const [pin, setPin] = useState('');
   const [recoveryCode, setRecoveryCode] = useState('');
   const [newPin, setNewPin] = useState('');
-  const [isResetting, setIsResetting] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [showPin, setShowPin] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -87,17 +113,27 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
     setCooldownLeft(remainSec);
     setMode('login');
     setStep(1);
+    setPendingPin('');
     setPendingResult(null);
     setTwoStepRequired(isTwoStepEnabled());
     setPin('');
     setRecoveryCode('');
     setNewPin('');
-    setIsResetting(false);
+    setIsSubmitting(false);
     setShowPin(false);
     setErrorMsg('');
-    const timer = setTimeout(() => inputRef.current?.focus(), 60);
-    return () => clearTimeout(timer);
   }, [isOpen]);
+
+  // Refresh 2FA indicator once live online check finishes
+  useEffect(() => {
+    if (isOpen && !isCheckingOnline && step === 1) {
+      setTwoStepRequired(isTwoStepEnabled());
+      if (!onlineError && isOnline) {
+        const timer = setTimeout(() => inputRef.current?.focus(), 60);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [isOpen, isCheckingOnline, onlineError, isOnline, step]);
 
   useEffect(() => {
     if (cooldownLeft <= 0) return;
@@ -113,7 +149,9 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
 
   if (!isOpen) return null;
 
-  const registerFailure = (label: string) => {
+  const isLockedOut = !isOnline || isCheckingOnline || Boolean(onlineError);
+
+  const registerFailure = (label: string, serverMessage?: string) => {
     const nextFailed = failedCount + 1;
     if (mode === 'login') setPin('');
     else setRecoveryCode('');
@@ -127,10 +165,12 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
       writeLockState(nextFailed, 0);
       setFailedCount(nextFailed);
       setErrorMsg(
-        `ভুল ${label}! সঠিক কোড দিন (${convertToBnDigit(MAX_ATTEMPTS - nextFailed)} বার বাকি)`
+        serverMessage
+          ? `${serverMessage} (${convertToBnDigit(MAX_ATTEMPTS - nextFailed)} বার বাকি)`
+          : `ভুল ${label}! সঠিক কোড দিন (${convertToBnDigit(MAX_ATTEMPTS - nextFailed)} বার বাকি)`
       );
     }
-    inputRef.current?.focus();
+    setTimeout(() => inputRef.current?.focus(), 40);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -139,7 +179,8 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
       setErrorMsg('সেটিংস শুধুমাত্র অনলাইনে খোলা যাবে — ইন্টারনেট চালু করুন');
       return;
     }
-    if (cooldownLeft > 0 || isResetting) return;
+    if (isCheckingOnline || onlineError) return;
+    if (cooldownLeft > 0 || isSubmitting) return;
 
     if (mode === 'recovery') {
       if (!recoveryCode.trim()) {
@@ -150,7 +191,7 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
         setErrorMsg('নতুন অ্যাডমিন পিন কমপক্ষে ৪ অক্ষরের হতে হবে');
         return;
       }
-      setIsResetting(true);
+      setIsSubmitting(true);
       try {
         const res = resetMasterPinWithRecovery(recoveryCode, newPin);
         if (!res.ok || !res.pinAuth) {
@@ -161,57 +202,116 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
         setFailedCount(0);
         setErrorMsg('');
         const usedCode = recoveryCode.trim();
+        const plainNewPin = newPin.trim();
         setRecoveryCode('');
         setNewPin('');
         if (onRecoveryReset) {
-          await onRecoveryReset(usedCode, res.pinAuth);
+          await onRecoveryReset(usedCode, plainNewPin, res.pinAuth);
         }
         onUnlock({ valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' });
       } finally {
-        setIsResetting(false);
+        setIsSubmitting(false);
       }
       return;
     }
 
     if (!pin.trim()) {
-      setErrorMsg(step === 1 ? 'অনুগ্রহ করে প্রধান অ্যাডমিন পিন লিখুন' : '২য় ধাপের ভেরিফিকেশন কোড লিখুন');
+      setErrorMsg(
+        step === 1 ? 'অনুগ্রহ করে প্রধান অ্যাডমিন পিন লিখুন' : '২য় ধাপের ভেরিফিকেশন কোড লিখুন'
+      );
       return;
     }
 
-    if (step === 1) {
-      const result = verifyAccessPin(pin, shopPinAuth);
-      if (result.valid) {
+    setIsSubmitting(true);
+    try {
+      if (step === 1) {
+        const enteredPin = pin;
+        // 1) Prefer live server-side verification (Apps Script v3) so old cached PINs ALWAYS fail!
+        if (onVerifyServerPin) {
+          const srv = await onVerifyServerPin(enteredPin, undefined, false);
+          if (srv.supported) {
+            if (!srv.valid) {
+              registerFailure('পিন', srv.message);
+              return;
+            }
+            writeLockState(0, 0);
+            setFailedCount(0);
+            setErrorMsg('');
+            setPin('');
+            if (srv.twoStepRequired) {
+              setTwoStepRequired(true);
+              setPendingPin(enteredPin);
+              setPendingResult({ valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' });
+              setStep(2);
+              setShowPin(false);
+              setTimeout(() => inputRef.current?.focus(), 60);
+              return;
+            }
+            onUnlock({ valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' });
+            return;
+          }
+        }
+
+        // 2) Fallback: check against freshly fetched live GitHub / Apps Script v2 hash
+        const result = verifyAccessPin(enteredPin, shopPinAuth);
+        if (result.valid) {
+          writeLockState(0, 0);
+          setFailedCount(0);
+          setErrorMsg('');
+          setPin('');
+          if (twoStepRequired && result.isMaster) {
+            setPendingPin(enteredPin);
+            setPendingResult(result);
+            setStep(2);
+            setShowPin(false);
+            setTimeout(() => inputRef.current?.focus(), 60);
+            return;
+          }
+          onUnlock(result);
+          return;
+        }
+        registerFailure('পিন');
+        return;
+      }
+
+      // Step 2: verify 2nd layer security code
+      const enteredCode = pin;
+      if (onVerifyServerPin && pendingPin) {
+        const srv = await onVerifyServerPin(pendingPin, enteredCode, true);
+        if (srv.supported) {
+          if (!srv.valid) {
+            registerFailure('ভেরিফিকেশন কোড', srv.message);
+            return;
+          }
+          writeLockState(0, 0);
+          setFailedCount(0);
+          setErrorMsg('');
+          setPin('');
+          setPendingPin('');
+          setPendingResult(null);
+          setStep(1);
+          onUnlock({ valid: true, isMaster: true, label: 'প্রধান অ্যাডমিন' });
+          return;
+        }
+      }
+
+      if (verifyTwoStepCode(enteredCode) && pendingResult) {
         writeLockState(0, 0);
         setFailedCount(0);
         setErrorMsg('');
         setPin('');
-        if (twoStepRequired && result.isMaster) {
-          setPendingResult(result);
-          setStep(2);
-          setShowPin(false);
-          setTimeout(() => inputRef.current?.focus(), 60);
-          return;
-        }
-        onUnlock(result);
+        const finalResult = pendingResult;
+        setPendingPin('');
+        setPendingResult(null);
+        setStep(1);
+        onUnlock(finalResult);
         return;
       }
-      registerFailure('পিন');
-      return;
-    }
 
-    if (verifyTwoStepCode(pin) && pendingResult) {
-      writeLockState(0, 0);
-      setFailedCount(0);
-      setErrorMsg('');
-      setPin('');
-      const finalResult = pendingResult;
-      setPendingResult(null);
-      setStep(1);
-      onUnlock(finalResult);
-      return;
+      registerFailure('ভেরিফিকেশন কোড');
+    } finally {
+      setIsSubmitting(false);
     }
-
-    registerFailure('ভেরিফিকেশন কোড');
   };
 
   return (
@@ -266,10 +366,37 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
           </button>
         </div>
 
+        {/* Live Online Security Status */}
+        {isCheckingOnline && (
+          <div className="mb-3.5 flex items-center gap-2 p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-900 text-xs font-semibold text-sky-800 dark:text-sky-200">
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            <span>লাইভ সার্ভার থেকে পিন নিরাপত্তা যাচাই হচ্ছে...</span>
+          </div>
+        )}
+
         {!isOnline && (
           <div className="mb-3.5 flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs font-semibold text-amber-800 dark:text-amber-200">
             <WifiOff className="w-4 h-4 shrink-0" />
             <span>সেটিংস শুধুমাত্র অনলাইনে কাজ করে। ইন্টারনেট চালু করে আবার চেষ্টা করুন।</span>
+          </div>
+        )}
+
+        {isOnline && !isCheckingOnline && onlineError && (
+          <div className="mb-3.5 space-y-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs font-semibold text-amber-800 dark:text-amber-200">
+            <div className="flex items-start gap-2">
+              <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{onlineError}</span>
+            </div>
+            {onRetryOnlineCheck && (
+              <button
+                type="button"
+                onClick={onRetryOnlineCheck}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                আবার যাচাই করুন
+              </button>
+            )}
           </div>
         )}
 
@@ -313,7 +440,7 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
                   inputMode={step === 2 ? 'text' : 'numeric'}
                   autoComplete="off"
                   value={pin}
-                  disabled={!isOnline || cooldownLeft > 0}
+                  disabled={isLockedOut || cooldownLeft > 0 || isSubmitting}
                   onChange={(e) => {
                     setPin(e.target.value);
                     if (errorMsg) setErrorMsg('');
@@ -348,7 +475,7 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
                     inputMode="numeric"
                     autoComplete="off"
                     value={recoveryCode}
-                    disabled={!isOnline || cooldownLeft > 0 || isResetting}
+                    disabled={isLockedOut || cooldownLeft > 0 || isSubmitting}
                     onChange={(e) => {
                       setRecoveryCode(e.target.value);
                       if (errorMsg) setErrorMsg('');
@@ -379,7 +506,7 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
                   inputMode="numeric"
                   autoComplete="new-password"
                   value={newPin}
-                  disabled={!isOnline || cooldownLeft > 0 || isResetting}
+                  disabled={isLockedOut || cooldownLeft > 0 || isSubmitting}
                   onChange={(e) => {
                     setNewPin(e.target.value);
                     if (errorMsg) setErrorMsg('');
@@ -426,6 +553,7 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
                 type="button"
                 onClick={() => {
                   setStep(1);
+                  setPendingPin('');
                   setPendingResult(null);
                   setPin('');
                   setErrorMsg('');
@@ -447,25 +575,30 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
             )}
             <button
               type="submit"
-              disabled={!isOnline || cooldownLeft > 0 || isResetting}
-              className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold active:scale-[0.98] transition-all disabled:opacity-50"
+              disabled={isLockedOut || cooldownLeft > 0 || isSubmitting}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold active:scale-[0.98] transition-all disabled:opacity-50"
             >
+              {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
               {mode === 'recovery'
-                ? isResetting
+                ? isSubmitting
                   ? 'রিসেট হচ্ছে...'
                   : 'রিসেট ও আনলক'
                 : step === 2
-                  ? 'যাচাই ও আনলক'
-                  : twoStepRequired
-                    ? 'পরবর্তী ধাপ'
-                    : 'আনলক করুন'}
+                  ? isSubmitting
+                    ? 'যাচাই হচ্ছে...'
+                    : 'যাচাই ও আনলক'
+                  : isSubmitting
+                    ? 'যাচাই হচ্ছে...'
+                    : twoStepRequired
+                      ? 'পরবর্তী ধাপ'
+                      : 'আনলক করুন'}
             </button>
           </div>
 
           {mode === 'login' && step === 1 && (
             <button
               type="button"
-              disabled={!isOnline}
+              disabled={isLockedOut}
               onClick={() => {
                 setMode('recovery');
                 setPin('');

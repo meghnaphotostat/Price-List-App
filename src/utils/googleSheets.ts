@@ -528,13 +528,83 @@ export async function mutateAppsScriptRow(
   }
 }
 
+export async function fetchRemoteAppConfigFast(
+  appsScriptUrl: string,
+  timeoutMs = 5000
+): Promise<RemoteAppConfig | null> {
+  const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
+  const separator = url.includes('?') ? '&' : '?';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${url}${separator}action=getConfig&t=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const payload = await res.json().catch(() => null);
+    if (!payload || typeof payload !== 'object') return null;
+    return parseRemoteAppConfig((payload as Record<string, unknown>).appConfig);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function verifyPinViaAppsScript(
+  appsScriptUrl: string,
+  pin: string,
+  twoStepCode?: string,
+  checkTwoStep = false
+): Promise<{
+  supported: boolean;
+  valid: boolean;
+  twoStepRequired?: boolean;
+  appConfig?: RemoteAppConfig | null;
+  message?: string;
+}> {
+  try {
+    const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
+    const separator = url.includes('?') ? '&' : '?';
+    const res = await fetch(`${url}${separator}action=verifyPin&t=${Date.now()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'verifyPin',
+        pin,
+        ...(twoStepCode ? { twoStepCode } : {}),
+        checkTwoStep,
+      }),
+      cache: 'no-store',
+    });
+    const result = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!result || typeof result.valid !== 'boolean') {
+      // Older v1/v2 Apps Script does not implement verifyPin action
+      return { supported: false, valid: false };
+    }
+    return {
+      supported: true,
+      valid: result.valid,
+      twoStepRequired: Boolean(result.twoStepRequired),
+      appConfig: parseRemoteAppConfig(result.appConfig),
+      message: typeof result.message === 'string' ? result.message : undefined,
+    };
+  } catch {
+    return { supported: false, valid: false };
+  }
+}
+
 export async function saveRemoteAppConfigViaAppsScript(
   appsScriptUrl: string,
   currentPin: string,
   appConfig: RemoteAppConfig,
   currentTwoStepCode?: string,
-  recoveryCode?: string
-): Promise<void> {
+  recoveryCode?: string,
+  newPlainPin?: string
+): Promise<RemoteAppConfig | null> {
   const url = assertHttpUrl(appsScriptUrl, 'Apps Script URL');
   const separator = url.includes('?') ? '&' : '?';
   const res = await fetch(`${url}${separator}action=saveAppConfig&t=${Date.now()}`, {
@@ -545,6 +615,7 @@ export async function saveRemoteAppConfigViaAppsScript(
       ...(currentPin ? { currentPin } : {}),
       ...(currentTwoStepCode ? { currentTwoStepCode } : {}),
       ...(recoveryCode ? { recoveryCode } : {}),
+      ...(newPlainPin ? { newPlainPin } : {}),
       appConfig,
     }),
     cache: 'no-store',
@@ -553,7 +624,8 @@ export async function saveRemoteAppConfigViaAppsScript(
   if (!res.ok || result.status !== 'success') {
     throw new Error(
       result.message ||
-        'পুরোনো Apps Script কোড চলছে — রিয়েল-টাইম পিন সিঙ্কের জন্য নতুন Apps Script কোডটি Google Sheet-এ আপডেট করুন।'
+        'পুরোনো Apps Script কোড চলছে — রিয়েল-টাইম পিন সিঙ্কের জন্য নতুন Apps Script (v3) কোডটি Google Sheet-এ আপডেট করুন।'
     );
   }
+  return parseRemoteAppConfig(result.appConfig);
 }

@@ -23,9 +23,11 @@ import {
 } from './types/pricelist';
 import {
   fetchGoogleSheetBundle,
+  fetchRemoteAppConfigFast,
   inferSheetSchemaFromRows,
   mutateAppsScriptRow,
   saveRemoteAppConfigViaAppsScript,
+  verifyPinViaAppsScript,
 } from './utils/googleSheets';
 import {
   compareQualities,
@@ -292,6 +294,9 @@ export default function App() {
     label: '',
   });
   const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [settingsCheckingOnline, setSettingsCheckingOnline] = useState(false);
+  const [settingsOnlineError, setSettingsOnlineError] = useState<string | null>(null);
+  const settingsFetchSeqRef = useRef(0);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -423,12 +428,10 @@ export default function App() {
         setSourcePendingSync(false);
         setLastError(null);
 
-        // Apply real-time global shop info & salted PIN/2-step hashes from Apps Script
+        // Apply real-time global shop info & salted PIN/2-step hashes from Apps Script (always authoritative over stale local cache)
         if (remoteAppConfig && sanitizeShopId(targetConfig.shopId) === 'main') {
           if (remoteAppConfig.pinAuth) {
-            if (applyRemotePinAuth(remoteAppConfig.pinAuth)) {
-              setLiveAuthoritativePinAuth(remoteAppConfig.pinAuth);
-            }
+            setLiveAuthoritativePinAuth(remoteAppConfig.pinAuth);
           }
           const remoteTs = remoteAppConfig.updatedAt || 0;
           const localTs = targetConfig.configUpdatedAt || 0;
@@ -502,7 +505,7 @@ export default function App() {
       const pubTs = publishedPatch.configUpdatedAt || 0;
       const localTs = current.configUpdatedAt || 0;
 
-      // Always sync salted PIN / 2-step hashes if published version is newer
+      // Always sync salted PIN / 2-step hashes from live server (avoid stale phone clock skew)
       if (publishedPatch.pinAuth) {
         if (applyRemotePinAuth(publishedPatch.pinAuth)) {
           setLiveAuthoritativePinAuth(publishedPatch.pinAuth);
@@ -820,18 +823,20 @@ export default function App() {
     };
   }, [isSettingsUnlocked, activeTab, lockSettingsNow]);
 
-  const openProtectedSettings = async () => {
-    if (isSettingsUnlocked && activeTab === 'setup') {
-      return;
-    }
+  const runLiveSettingsSecurityCheck = useCallback(async () => {
+    const seq = ++settingsFetchSeqRef.current;
     if (!navigator.onLine) {
-      showToast('সেটিংস শুধুমাত্র অনলাইনে খোলা যাবে — ইন্টারনেট চালু করুন');
+      setSettingsCheckingOnline(false);
+      setSettingsOnlineError('সেটিংস শুধুমাত্র অনলাইনে খোলা যাবে — ইন্টারনেট চালু করুন');
       return;
     }
 
-    // Fetch live authoritative PIN/2FA hash from GitHub store-config.json (NetworkOnly)
-    // and live Apps Script appConfig so cached/old PINs can never open Settings.
+    setSettingsCheckingOnline(true);
+    setSettingsOnlineError(null);
+
     const current = configRef.current;
+    const hasScript = current.mode === 'apps_script' && Boolean(current.appsScriptUrl.trim());
+    let liveReached = false;
     let freshestPinAuth: RemotePinAuth | null = null;
     const pickNewer = (candidate?: RemotePinAuth | null) => {
       if (!candidate) return;
@@ -843,29 +848,77 @@ export default function App() {
     };
 
     try {
-      const [ghPatch, scriptRes] = await Promise.all([
+      const [ghPatch, scriptCfg] = await Promise.all([
         fetchPublishedStoreConfig(DEFAULT_CONFIG),
-        current.mode === 'apps_script' && current.appsScriptUrl.trim()
-          ? fetchGoogleSheetBundle(current).catch(() => null)
-          : Promise.resolve(null),
+        hasScript ? fetchRemoteAppConfigFast(current.appsScriptUrl, 5000) : Promise.resolve(null),
       ]);
+      if (seq !== settingsFetchSeqRef.current) return;
+
+      if (ghPatch) liveReached = true;
+      if (scriptCfg) liveReached = true;
+
       pickNewer(ghPatch?.pinAuth);
-      pickNewer(scriptRes?.remoteAppConfig?.pinAuth);
+      pickNewer(scriptCfg?.pinAuth);
+
+      // Force-apply live server PIN hash (overrides old local PIN regardless of phone clock skew!)
       if (freshestPinAuth) {
         setLiveAuthoritativePinAuth(freshestPinAuth);
       }
-    } catch {
-      // keep existing live authoritative auth
-    }
 
-    if (!navigator.onLine) {
-      showToast('ইন্টারনেট বিচ্ছিন্ন হয়েছে — সেটিংস শুধুমাত্র অনলাইনে খোলা যাবে');
+      if (!navigator.onLine || !liveReached) {
+        setSettingsOnlineError(
+          'অনলাইন নিরাপত্তা সার্ভারের সাথে যোগাযোগ করা যায়নি — ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।'
+        );
+      }
+    } catch {
+      if (seq !== settingsFetchSeqRef.current) return;
+      setSettingsOnlineError('অনলাইন যাচাই ব্যর্থ হয়েছে — আবার চেষ্টা করুন।');
+    } finally {
+      if (seq === settingsFetchSeqRef.current) {
+        setSettingsCheckingOnline(false);
+      }
+    }
+  }, []);
+
+  const openProtectedSettings = () => {
+    if (isSettingsUnlocked && activeTab === 'setup') {
       return;
     }
+    if (!navigator.onLine) {
+      showToast('সেটিংস শুধুমাত্র অনলাইনে খোলা যাবে — ইন্টারনেট চালু করুন');
+      return;
+    }
+    // Open modal IMMEDIATELY (zero glitch/delay) and check live server inside it
     setPinModalOpen(true);
+    void runLiveSettingsSecurityCheck();
   };
 
-  const handleRecoveryPinReset = async (recoveryCode: string, pinAuth: RemotePinAuth) => {
+  const handleVerifyServerPin = async (
+    pin: string,
+    twoStepCode?: string,
+    checkTwoStep = false
+  ) => {
+    const cfg = configRef.current;
+    if (cfg.mode !== 'apps_script' || !cfg.appsScriptUrl.trim()) {
+      return { supported: false, valid: false };
+    }
+    const res = await verifyPinViaAppsScript(cfg.appsScriptUrl, pin, twoStepCode, checkTwoStep);
+    if (res.appConfig?.pinAuth) {
+      setLiveAuthoritativePinAuth(res.appConfig.pinAuth);
+    }
+    return {
+      supported: res.supported,
+      valid: res.valid,
+      twoStepRequired: res.twoStepRequired,
+      message: res.message,
+    };
+  };
+
+  const handleRecoveryPinReset = async (
+    recoveryCode: string,
+    newPlainPin: string,
+    pinAuth: RemotePinAuth
+  ) => {
     const cfg = configRef.current;
     const ghSettings = loadGitHubSyncSettings();
     let appsScriptSynced = false;
@@ -873,7 +926,7 @@ export default function App() {
 
     if (navigator.onLine && cfg.mode === 'apps_script' && cfg.appsScriptUrl.trim()) {
       try {
-        await saveRemoteAppConfigViaAppsScript(
+        const saved = await saveRemoteAppConfigViaAppsScript(
           cfg.appsScriptUrl,
           '',
           {
@@ -885,8 +938,12 @@ export default function App() {
             pinAuth,
           },
           undefined,
-          recoveryCode
+          recoveryCode,
+          newPlainPin
         );
+        if (saved?.pinAuth) {
+          setLiveAuthoritativePinAuth(saved.pinAuth);
+        }
         appsScriptSynced = true;
       } catch {
         // ignore if older Apps Script version deployed
@@ -907,13 +964,13 @@ export default function App() {
     }
 
     if (githubSynced && appsScriptSynced) {
-      showToast('রিকভারিতে নতুন পিন GitHub ও Apps Script-এ রিয়েল-টাইম আপডেট হয়েছে');
+      showToast('রিকভারিতে নতুন পিন Google Sheet ও GitHub-এ রিয়েল-টাইম আপডেট হয়েছে');
+    } else if (appsScriptSynced) {
+      showToast('রিকভারিতে নতুন পিন Google Sheet-এ রিয়েল-টাইম আপডেট হয়েছে');
     } else if (githubSynced) {
       showToast('রিকভারিতে নতুন পিন GitHub-এর মূল ফাইলে আপডেট হয়েছে');
-    } else if (appsScriptSynced) {
-      showToast('রিকভারিতে নতুন পিন Apps Script-এ আপডেট হয়েছে');
     } else {
-      showToast('নতুন পিন সেভ হয়েছে — সব ফোনে পাঠাতে GitHub রিয়েল-টাইম সিংক চালু রাখুন');
+      showToast('নতুন পিন সেভ হয়েছে — সব ফোনে রিয়েল-টাইম পাঠাতে নতুন Apps Script (v3) আপডেট করুন');
     }
   };
 
@@ -1519,7 +1576,16 @@ export default function App() {
       <PinLockModal
         isOpen={pinModalOpen}
         isOnline={isOnline}
-        onClose={() => setPinModalOpen(false)}
+        isCheckingOnline={settingsCheckingOnline}
+        onlineError={settingsOnlineError}
+        onClose={() => {
+          settingsFetchSeqRef.current++;
+          setPinModalOpen(false);
+          setSettingsCheckingOnline(false);
+          setSettingsOnlineError(null);
+        }}
+        onRetryOnlineCheck={() => void runLiveSettingsSecurityCheck()}
+        onVerifyServerPin={handleVerifyServerPin}
         onRecoveryReset={handleRecoveryPinReset}
         onUnlock={(result) => {
           setUnlockedRole({ isMaster: true, label: result.label || 'প্রধান অ্যাডমিন' });
